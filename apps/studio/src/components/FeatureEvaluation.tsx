@@ -12,7 +12,7 @@ import {
     
     import type {
       Evaluation,
-    } from "../types/training"
+    } from "../types/trading"
     
     const units: Record<string, string> = {
       afp: "ng/mL",
@@ -42,7 +42,7 @@ import {
     }) {
     
       const data = Object.entries(
-        evaluation.test.per_feature
+        evaluation.test.per_feature ?? {}
       ).map(([feature, metrics]) => ({
         feature,
         ...metrics,
@@ -50,18 +50,19 @@ import {
           metrics.baseline_rmse != null &&
           metrics.baseline_rmse > 0 &&
           metrics.normalized_rmse != null
-            ? 1 - metrics.normalized_rmse /
-              metrics.baseline_rmse
+            ? 1 - (metrics.normalized_rmse /
+              metrics.baseline_rmse) ** 2
             : null,
       }))
     
+      if (!data.length) return null
       return (
         <div className="space-y-5">
     
           <section className="panel p-5">
     
             <h2 className="text-sm font-semibold">
-              Feature Reconstruction
+              {evaluation.model === "MWM-P" ? "Clinical Forecast" : "Feature Reconstruction"}
             </h2>
     
             <p className="text-xs muted mt-1 mb-4">
@@ -106,7 +107,7 @@ import {
     
                 <Bar
                   dataKey="baseline_rmse"
-                  name="Mean Baseline"
+                  name={evaluation.model === "MWM-P" ? "Last observed" : "Mean Baseline"}
                   fill="#a1a1aa"
                   barSize={9}
                   radius={[0, 2, 2, 0]}
@@ -114,7 +115,7 @@ import {
     
                 <Bar
                   dataKey="normalized_rmse"
-                  name="MWM-O"
+                  name={evaluation.model}
                   fill="#52525b"
                   barSize={9}
                   radius={[0, 2, 2, 0]}
@@ -140,7 +141,7 @@ import {
                     "Samples",
                     "RMSE (std)",
                     "Baseline",
-                    "Reduction",
+                    "MSE Reduction",
                     "MAE",
                     "RMSE (raw)",
                     "Unit",

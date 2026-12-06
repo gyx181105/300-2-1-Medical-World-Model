@@ -1,0 +1,544 @@
+
+"""
+MWM-D 独立训练入口。
+
+示例：
+
+PYTHONPATH=. python scripts/train_dynamics.py \
+    --data artifacts/msp-v01 \
+    --observation artifacts/mwm-o-v01 \
+    --out artifacts/mwm-d-v01
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import random
+
+from pathlib import Path
+
+import torch
+
+from packages.data.schemas import (
+    CLINICAL_FEATURE_KEYS,
+)
+
+from packages.data.dataset import (
+    FeatureNormalizer,
+)
+
+from packages.data.msp_dataset import (
+    create_msp_loaders,
+)
+
+from packages.world_model.dynamics_model import (
+    DynamicsModel,
+)
+
+from packages.training.dynamics_metrics import (
+    evaluate_dynamics,
+)
+
+from packages.training.io import save_json
+
+from scripts.train_observation import (
+    resolve_device,
+    move_batch,
+)
+
+
+def train_epoch(
+    model,
+    loader,
+    optimizer,
+    device,
+):
+
+    model.train()
+
+    total_loss = 0.0
+
+    batches = 0
+
+    for batch in loader:
+
+        batch = move_batch(
+            batch,
+            device,
+        )
+
+        optimizer.zero_grad(
+            set_to_none=True
+        )
+
+        output = model(batch)
+
+        loss = output["loss"]
+
+        if not torch.isfinite(loss):
+            raise RuntimeError("动力学训练损失异常")
+
+        loss.backward()
+
+        torch.nn.utils.clip_grad_norm_(
+            model.dynamics.parameters(),
+            max_norm=1.0,
+            error_if_nonfinite=True,
+        )
+
+        optimizer.step()
+
+        total_loss += loss.item()
+
+        batches += 1
+
+    if batches == 0:
+        raise RuntimeError("训练集为空")
+
+    return total_loss / batches
+
+
+def main():
+
+    parser = argparse.ArgumentParser(
+        description="Train MWM-D Dynamics Model"
+    )
+
+    parser.add_argument(
+        "--data",
+        type=Path,
+        default=Path("artifacts/msp-v01"),
+    )
+
+    parser.add_argument(
+        "--observation",
+        type=Path,
+        default=Path("artifacts/mwm-o-v01"),
+    )
+
+    parser.add_argument(
+        "--out",
+        type=Path,
+        default=Path("artifacts/mwm-d-v01"),
+    )
+
+    parser.add_argument(
+        "--epochs",
+        type=int,
+        default=100,
+    )
+
+    parser.add_argument(
+        "--batch-size",
+        type=int,
+        default=32,
+    )
+
+    parser.add_argument(
+        "--lr",
+        type=float,
+        default=1e-3,
+    )
+
+    parser.add_argument(
+        "--patience",
+        type=int,
+        default=15,
+    )
+
+    parser.add_argument(
+        "--rollout-steps",
+        type=int,
+        default=3,
+    )
+
+    parser.add_argument(
+        "--device",
+        default="auto",
+        choices=["auto", "cpu", "mps", "cuda"],
+    )
+
+    args = parser.parse_args()
+
+    if min(
+        args.epochs,
+        args.batch_size,
+        args.patience,
+        args.rollout_steps,
+    ) < 1 or args.lr <= 0:
+        parser.error("训练参数必须大于0")
+
+    checkpoint_path = (
+        args.observation / "best.pt"
+    )
+
+    checkpoint = torch.load(
+        checkpoint_path,
+        map_location="cpu",
+        weights_only=True,
+    )
+
+    source_config = checkpoint["config"]
+
+    seed = source_config["seed"]
+
+    random.seed(seed)
+    torch.manual_seed(seed)
+
+    device = resolve_device(args.device)
+
+    # 防止旧评估报告被误认为本轮结果。
+    if args.out.exists() and any(
+        args.out.iterdir()
+    ):
+        raise ValueError(
+            "请使用新的空训练输出目录"
+        )
+
+    args.out.mkdir(
+        parents=True,
+        exist_ok=True,
+    )
+
+    # ==================================================
+    # 1. 数据集及标准化参数校验
+    # ==================================================
+
+    bundle = create_msp_loaders(
+        args.data,
+        batch_size=args.batch_size,
+        seed=seed,
+    )
+
+    expected_splits = json.loads(
+        (
+            args.observation / "splits.json"
+        ).read_text(encoding="utf-8")
+    )
+
+    if bundle["split_ids"] != expected_splits:
+
+        raise RuntimeError(
+            "患者划分与 MWM-O 不一致"
+        )
+
+    if source_config["feature_keys"] != list(
+        CLINICAL_FEATURE_KEYS
+    ):
+        raise RuntimeError("临床字段顺序不一致")
+
+    normalizer = FeatureNormalizer.from_state_dict(
+        checkpoint["normalizer"]
+    )
+
+    current = bundle[
+        "normalizer"
+    ].state_dict()
+
+    saved = checkpoint["normalizer"]
+
+    for key in ["mean", "std"]:
+
+        if not torch.equal(
+            current[key],
+            saved[key],
+        ):
+            raise RuntimeError(
+                f"标准化参数不一致: {key}"
+            )
+
+    if current["log_afp"] != saved["log_afp"]:
+        raise RuntimeError("AFP 变换配置不一致")
+
+    loaders = bundle["loaders"]
+
+    # ==================================================
+    # 2. 加载模型
+    # ==================================================
+
+    model = DynamicsModel.from_checkpoint(
+        checkpoint_path,
+        hidden_dim=128,
+        rollout_steps=args.rollout_steps,
+    ).to(device)
+
+    optimizer = torch.optim.AdamW(
+        model.dynamics.parameters(),
+        lr=args.lr,
+        weight_decay=1e-4,
+    )
+
+    parameters = sum(
+        parameter.numel()
+        for parameter in model.parameters()
+        if parameter.requires_grad
+    )
+
+    frozen_parameters = sum(
+        parameter.numel()
+        for parameter in model.parameters()
+        if not parameter.requires_grad
+    )
+
+    config = {
+        "model": "MWM-D",
+        "version": "0.1.0",
+        "research_only": True,
+        "data": str(args.data),
+        "observation_checkpoint": str(
+            checkpoint_path
+        ),
+        "observation_epoch": checkpoint["epoch"],
+        "encoder_frozen": True,
+        "treatment_alignment": "previous_visit",
+        "latent_dim": model.latent_dim,
+        "hidden_dim": 128,
+        "epochs": args.epochs,
+        "batch_size": args.batch_size,
+        "lr": args.lr,
+        "patience": args.patience,
+        "rollout_steps": args.rollout_steps,
+        "seed": seed,
+        "device": str(device),
+        "parameters": parameters,
+        "frozen_parameters": frozen_parameters,
+        "feature_keys": list(
+            CLINICAL_FEATURE_KEYS
+        ),
+    }
+
+    save_json(
+        args.out / "config.json",
+        config,
+    )
+
+    save_json(
+        args.out / "splits.json",
+        bundle["split_ids"],
+    )
+
+    print("=" * 65)
+    print("MWM-D DYNAMICS MODEL TRAINING")
+    print("=" * 65)
+
+    print("Device:", device)
+    print("Trainable:", parameters)
+    print("Frozen:", frozen_parameters)
+    print("Rollout Steps:", args.rollout_steps)
+
+    # ==================================================
+    # 3. 训练与早停
+    # ==================================================
+
+    best_val = float("inf")
+
+    best_epoch = 0
+
+    stale = 0
+
+    history = []
+
+    for epoch in range(
+        1,
+        args.epochs + 1,
+    ):
+
+        train_loss = train_epoch(
+            model,
+            loaders["train"],
+            optimizer,
+            device,
+        )
+
+        val = evaluate_dynamics(
+            model,
+            loaders["val"],
+            device,
+            normalizer,
+            max_horizon=args.rollout_steps,
+        )
+
+        # 早停使用多步验证误差，
+        # 与单步预测指标分别记录。
+        val_loss = sum(
+            item["mse"]
+            * 0.5 ** (item["horizon"] - 1)
+            for item in val["rollout"]
+        )
+
+        val_baseline = sum(
+            item["baseline_mse"]
+            * 0.5 ** (item["horizon"] - 1)
+            for item in val["rollout"]
+        )
+
+        if not math.isfinite(val_loss):
+            raise RuntimeError("验证损失异常")
+
+        improved = val_loss < best_val
+
+        if improved:
+
+            best_val = val_loss
+
+            best_epoch = epoch
+
+            stale = 0
+
+            torch.save(
+                {
+                    "model_state": model.state_dict(),
+                    "normalizer": saved,
+                    "config": config,
+                    "epoch": epoch,
+                    "val_loss": val_loss,
+                },
+                args.out / "best.pt",
+            )
+
+        else:
+
+            stale += 1
+
+        history.append({
+            "epoch": epoch,
+            "train_loss": train_loss,
+            "val_loss": val_loss,
+            "val_baseline_mse": val_baseline,
+            "val_single_step_mse": val["mse"],
+            "best": improved,
+        })
+
+        save_json(
+            args.out / "history.json",
+            history,
+        )
+
+        print(
+            f"Epoch {epoch:03d} | "
+            f"Train {train_loss:.6f} | "
+            f"Val {val_loss:.6f} | "
+            f"Baseline {val_baseline:.6f} "
+            f"{'*' if improved else ''}"
+        )
+
+        if stale >= args.patience:
+
+            print(
+                f"Early stopping at {epoch}"
+            )
+
+            break
+
+    # ==================================================
+    # 4. 独立测试集评估
+    # ==================================================
+
+    best = torch.load(
+        args.out / "best.pt",
+        map_location="cpu",
+        weights_only=True,
+    )
+
+    model.load_state_dict(
+        best["model_state"]
+    )
+
+    model.to(device)
+
+    test = evaluate_dynamics(
+        model,
+        loaders["test"],
+        device,
+        normalizer,
+        max_horizon=5,
+    )
+
+    report = {
+        "model": "MWM-D",
+        "research_only": True,
+        "best_epoch": best_epoch,
+        "best_val_loss": best_val,
+        "test": test,
+    }
+
+    torch.save(
+        {
+            "dynamics_state": {
+                key: value.detach().cpu()
+                for key, value
+                in model.dynamics.state_dict().items()
+            },
+            "config": config,
+            "normalizer": saved,
+        },
+        args.out / "dynamics.pt",
+    )
+
+    save_json(
+        args.out / "evaluation.json",
+        report,
+    )
+
+    print("=" * 65)
+    print("MWM-D FINAL EVALUATION")
+    print("=" * 65)
+
+    print("Best Epoch:", best_epoch)
+
+    print(
+        f"Best Val Loss: {best_val:.6f}"
+    )
+
+    print(
+        f"Test Single-step MSE: "
+        f"{test['mse']:.6f}"
+    )
+
+    print(
+        f"Persistence Baseline: "
+        f"{test['baseline_mse']:.6f}"
+    )
+
+    print("\nMULTI-STEP ROLLOUT")
+
+    for item in test["rollout"]:
+
+        improvement = item["improvement"]
+
+        improvement_text = (
+            f"{improvement:.2%}"
+            if improvement is not None
+            else "N/A"
+        )
+
+        print(
+            f"Step {item['horizon']} | "
+            f"MSE={item['mse']:.6f} | "
+            f"Baseline={item['baseline_mse']:.6f} | "
+            f"Improvement={improvement_text} | "
+            f"Cosine={item['cosine_similarity']:.4f}"
+        )
+
+    print("\nCLINICAL SPACE EVALUATION")
+
+    for key, metrics in test[
+        "per_feature"
+    ].items():
+
+        if metrics["count"] == 0:
+            continue
+
+        print(
+            f"{key:16s} "
+            f"NRMSE={metrics['normalized_rmse']:.4f} "
+            f"MAE={metrics['mae']:.4f}"
+        )
+
+    print("\nArtifacts:", args.out)
+
+
+if __name__ == "__main__":
+    main()

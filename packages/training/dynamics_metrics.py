@@ -1,0 +1,299 @@
+
+"""
+MWM-D 独立评估。
+
+Persistence Baseline:
+    假设未来隐状态保持不变。
+
+评估每个有效起点的连续多步预测，
+按有效预测窗口数量进行加权。
+"""
+
+import math
+
+import torch
+import torch.nn.functional as F
+
+from packages.data.schemas import (
+    CLINICAL_FEATURE_KEYS,
+)
+
+
+@torch.no_grad()
+def evaluate_dynamics(
+    model,
+    loader,
+    device,
+    normalizer,
+    max_horizon=5,
+):
+
+    model.eval()
+
+    statistics = {
+        horizon: {
+            "squared_error": 0.0,
+            "baseline_error": 0.0,
+            "cosine_sum": 0.0,
+            "count": 0,
+        }
+        for horizon in range(
+            1,
+            max_horizon + 1,
+        )
+    }
+
+    feature_dim = len(
+        CLINICAL_FEATURE_KEYS
+    )
+
+    clinical_squared = torch.zeros(
+        feature_dim,
+        dtype=torch.float64,
+    )
+
+    clinical_absolute = torch.zeros_like(
+        clinical_squared
+    )
+
+    clinical_raw_squared = torch.zeros_like(
+        clinical_squared
+    )
+
+    clinical_baseline = torch.zeros_like(
+        clinical_squared
+    )
+
+    clinical_count = torch.zeros_like(
+        clinical_squared
+    )
+
+    for batch in loader:
+
+        batch = {
+            key: (
+                value.to(device)
+                if isinstance(value, torch.Tensor)
+                else value
+            )
+            for key, value in batch.items()
+        }
+
+        states = model.encode_states(batch)
+
+        available_steps = min(
+            max_horizon,
+            states.shape[1] - 1,
+        )
+
+        for horizon in range(
+            1,
+            available_steps + 1,
+        ):
+
+            output = model.predict_windows(
+                batch,
+                states,
+                horizon,
+            )
+
+            valid = output["valid"]
+
+            if not valid.any():
+                continue
+
+            pred = output["prediction"][valid]
+            target = output["target"][valid]
+            initial = output["initial"][valid]
+
+            count = int(valid.sum().item())
+
+            stat = statistics[horizon]
+
+            stat["squared_error"] += (
+                (pred - target)
+                .square()
+                .mean(dim=-1)
+                .sum()
+                .item()
+            )
+
+            stat["baseline_error"] += (
+                (initial - target)
+                .square()
+                .mean(dim=-1)
+                .sum()
+                .item()
+            )
+
+            stat["cosine_sum"] += (
+                F.cosine_similarity(
+                    pred,
+                    target,
+                    dim=-1,
+                ).sum().item()
+            )
+
+            stat["count"] += count
+
+            # 临床空间先评估单步预测。
+            if horizon != 1:
+                continue
+
+            decoded = model.observation.reconstructor(
+                output["prediction"]
+            ).cpu()
+
+            baseline_decoded = (
+                model.observation.reconstructor(
+                    output["initial"]
+                ).cpu()
+            )
+
+            clinical_target = batch[
+                "features"
+            ][:, 1:].cpu()
+
+            observed = (
+                valid.unsqueeze(-1)
+                & ~batch["missing"][:, 1:]
+            ).cpu()
+
+            difference = (
+                decoded - clinical_target
+            ).masked_fill(
+                ~observed,
+                0.0,
+            ).double()
+
+            clinical_squared += (
+                difference.square()
+                .sum(dim=(0, 1))
+            )
+
+            baseline_diff = (
+                baseline_decoded - clinical_target
+            ).masked_fill(
+                ~observed,
+                0.0,
+            ).double()
+
+            clinical_baseline += (
+                baseline_diff.square()
+                .sum(dim=(0, 1))
+            )
+
+            raw_prediction = (
+                normalizer.inverse_transform(
+                    decoded
+                )
+            )
+
+            raw_target = (
+                normalizer.inverse_transform(
+                    clinical_target
+                )
+            )
+
+            raw_difference = (
+                raw_prediction - raw_target
+            ).masked_fill(
+                ~observed,
+                0.0,
+            ).double()
+
+            clinical_absolute += (
+                raw_difference.abs()
+                .sum(dim=(0, 1))
+            )
+
+            clinical_raw_squared += (
+                raw_difference.square()
+                .sum(dim=(0, 1))
+            )
+
+            clinical_count += (
+                observed.sum(dim=(0, 1))
+                .double()
+            )
+
+    rollout = []
+
+    for horizon, stat in statistics.items():
+
+        count = stat["count"]
+
+        if count == 0:
+            continue
+
+        mse = stat["squared_error"] / count
+
+        baseline = (
+            stat["baseline_error"] / count
+        )
+
+        rollout.append({
+            "horizon": horizon,
+            "mse": mse,
+            "rmse": math.sqrt(mse),
+            "baseline_mse": baseline,
+            "baseline_rmse": math.sqrt(baseline),
+            "cosine_similarity": (
+                stat["cosine_sum"] / count
+            ),
+            "improvement": (
+                1 - mse / baseline
+                if baseline > 0
+                else None
+            ),
+            "count": count,
+        })
+
+    if not rollout:
+        raise RuntimeError("没有有效评估样本")
+
+    per_feature = {}
+
+    for index, key in enumerate(
+        CLINICAL_FEATURE_KEYS
+    ):
+
+        count = int(
+            clinical_count[index].item()
+        )
+
+        per_feature[key] = {
+            "count": count,
+            "normalized_rmse": (
+                math.sqrt(
+                    clinical_squared[index].item()
+                    / count
+                )
+                if count else None
+            ),
+            "baseline_rmse": (
+                math.sqrt(
+                    clinical_baseline[index].item()
+                    / count
+                )
+                if count else None
+            ),
+            "mae": (
+                clinical_absolute[index].item()
+                / count
+                if count else None
+            ),
+            "rmse": (
+                math.sqrt(
+                    clinical_raw_squared[index].item()
+                    / count
+                )
+                if count else None
+            ),
+        }
+
+    return {
+        **rollout[0],
+        "rollout": rollout,
+        "per_feature": per_feature,
+    }

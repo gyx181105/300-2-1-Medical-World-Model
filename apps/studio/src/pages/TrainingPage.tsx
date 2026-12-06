@@ -1,4 +1,3 @@
-
 import { useState } from "react"
 import { useQuery } from "@tanstack/react-query"
 import { FileBox, RefreshCw } from "lucide-react"
@@ -12,6 +11,8 @@ import {
 import MetricCard from "../components/MetricCard"
 import LossChart from "../components/LossChart"
 import FeatureEvaluation from "../components/FeatureEvaluation"
+import DynamicsEvaluation from "../components/DynamicsEvaluation"
+import type { Evaluation } from "../types/trading"
 
 const tabs = [
   "Training Curve",
@@ -24,6 +25,26 @@ function fmt(value: number | null | undefined) {
   return value == null
     ? "—"
     : value.toFixed(4)
+}
+
+function EvaluationPanels({
+  evaluation,
+}: {
+  evaluation: Evaluation
+}) {
+  return (
+    <div className="space-y-5">
+      {evaluation.test.rollout && (
+        <DynamicsEvaluation
+          rollout={evaluation.test.rollout}
+        />
+      )}
+
+      <FeatureEvaluation
+        evaluation={evaluation}
+      />
+    </div>
+  )
 }
 
 export default function TrainingPage({
@@ -211,8 +232,16 @@ export default function TrainingPage({
             />
 
             <MetricCard
-              label="Masked Targets"
-              value={evaluation?.test.masked_count ?? "—"}
+              label={
+                detail.model === "MWM-D"
+                  ? "Cosine Similarity"
+                  : "Masked Targets"
+              }
+              value={
+                detail.model === "MWM-D"
+                  ? fmt(evaluation?.test.cosine_similarity)
+                  : evaluation?.test.masked_count ?? "—"
+              }
             />
 
           </div>
@@ -220,7 +249,7 @@ export default function TrainingPage({
           {evaluationOnly ? (
 
             evaluation
-              ? <FeatureEvaluation evaluation={evaluation} />
+              ? <EvaluationPanels evaluation={evaluation} />
               : <div className="panel p-5 muted text-sm">
                   尚未生成最终评估报告
                 </div>
@@ -257,7 +286,7 @@ export default function TrainingPage({
 
               {tab === "Feature Metrics" && (
                 evaluation
-                  ? <FeatureEvaluation evaluation={evaluation} />
+                  ? <EvaluationPanels evaluation={evaluation} />
                   : <div className="panel p-5 muted text-sm">
                       暂无评估报告
                     </div>

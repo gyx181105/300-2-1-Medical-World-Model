@@ -47,13 +47,17 @@ def test_rollout_finite():
 
 
 def test_untrained_residual_near_persistence():
-    """零初始化残差：未训练预测应接近 x_t（Persistence）。"""
+    """零初始化残差：未训练预测应接近可观测 x_t（缺失位填 0）。"""
     batch, ds = _batch(4)
     batch = ds.apply_normalizer_to_batch(batch)
     model = HCCWorldModel(feature_dim=F, hidden_dim=32, latent_dim=32, residual=True)
     model.eval()
     with torch.no_grad():
         pred = model(batch)["pred_features"]
-    persist = batch["features"][:, :-1, :]
+    # 残差基准与模型一致：缺失位置不可读真实值
+    persist = batch["features"][:, :-1, :].masked_fill(
+        batch["missing"][:, :-1, :].bool(),
+        0.0,
+    )
     # 允许极小数值差（dynamics 非零但 decoder 输出被零初始化）
     assert torch.allclose(pred, persist, atol=1e-5)

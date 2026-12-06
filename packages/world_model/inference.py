@@ -1,0 +1,473 @@
+
+"""
+完整医疗世界模型推理服务。
+
+加载 MWM-P 完整 checkpoint，
+执行 O → D → P 推理。
+
+仅支持当前 MSP V0.1 合成数据。
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import torch
+
+from packages.data.dataset import (
+    FEATURE_DIM,
+    TREATMENT_DIM,
+    TREATMENT_MODALITIES,
+    FeatureNormalizer,
+    collate_trajectories,
+)
+
+from packages.data.schemas import (
+    CLINICAL_FEATURE_KEYS,
+)
+
+from packages.data.msp_dataset import (
+    MSPDataset,
+    load_msp_trajectories,
+    normalize_batch,
+)
+
+from packages.world_model.observation import (
+    ObservationModel,
+)
+
+from packages.world_model.dynamics_model import (
+    DynamicsModel,
+)
+
+from packages.world_model.prediction_model import (
+    PredictionModel,
+)
+
+
+class WorldModelService:
+
+    def __init__(
+        self,
+        checkpoint_path,
+        data_root,
+        device="cpu",
+    ):
+
+        checkpoint_path = Path(
+            checkpoint_path
+        )
+
+        checkpoint = torch.load(
+            checkpoint_path,
+            map_location="cpu",
+            weights_only=True,
+        )
+
+        config = checkpoint["config"]
+
+        if config["model"] != "MWM-P":
+            raise ValueError("需要 MWM-P 权重")
+
+        if config["feature_keys"] != list(
+            CLINICAL_FEATURE_KEYS
+        ):
+            raise ValueError("特征顺序不一致")
+
+        self.device = torch.device(device)
+
+        self.config = config
+
+        self.normalizer = (
+            FeatureNormalizer.from_state_dict(
+                checkpoint["normalizer"]
+            )
+        )
+
+        state = checkpoint["model_state"]
+
+        d_config = config["dynamics_config"]
+
+        encoder_weight = state[
+            "dynamics.observation.encoder.gru.weight_hh_l0"
+        ]
+
+        observation = ObservationModel(
+            feature_dim=FEATURE_DIM,
+            treatment_dim=TREATMENT_DIM,
+            hidden_dim=encoder_weight.shape[1],
+            latent_dim=config["latent_dim"],
+        )
+
+        dynamics = DynamicsModel(
+            observation=observation,
+            hidden_dim=d_config["hidden_dim"],
+            rollout_steps=d_config["rollout_steps"],
+        )
+
+        self.model = PredictionModel(
+            dynamics=dynamics,
+            hidden_dim=config["hidden_dim"],
+            rollout_steps=config["rollout_steps"],
+        )
+
+        self.model.load_state_dict(
+            state,
+            strict=True,
+        )
+
+        self.model.to(self.device)
+
+        self.model.eval()
+
+        # 只开放独立测试集患者。
+        splits = json.loads(
+            (
+                checkpoint_path.parent
+                / "splits.json"
+            ).read_text(encoding="utf-8")
+        )
+
+        test_ids = set(splits["test"])
+
+        trajectories = load_msp_trajectories(
+            data_root
+        )
+
+        self.patients = {
+            item.patient.patient_id: item
+            for item in trajectories
+            if item.patient.patient_id in test_ids
+            and len(item.visits) >= 2
+        }
+
+        if not self.patients:
+            raise ValueError("没有测试集患者")
+
+    # ==================================================
+    # 1. 患者列表
+    # ==================================================
+
+    def list_patients(self):
+
+        return [
+            {
+                "patient_id": patient_id,
+                "visits": min(
+                    len(trajectory.visits),
+                    24,
+                ),
+                "data_source": "synthetic",
+            }
+            for patient_id, trajectory
+            in sorted(self.patients.items())
+        ]
+
+    # ==================================================
+    # 2. 获取患者原始观测
+    # ==================================================
+
+    def get_patient(self, patient_id):
+
+        if patient_id not in self.patients:
+            raise KeyError("患者不存在")
+
+        trajectory = self.patients[
+            patient_id
+        ]
+
+        visits = []
+
+        for index, visit in enumerate(
+            trajectory.visits[:24]
+        ):
+
+            obs = visit.observation
+
+            visits.append({
+                "index": index,
+                "day": obs.days_from_index,
+                "features": {
+                    key: (
+                        None
+                        if obs.missing_mask[key]
+                        else obs.features[key]
+                    )
+                    for key in CLINICAL_FEATURE_KEYS
+                },
+                "treatments": [
+                    item.modality.value
+                    for item in visit.treatments
+                ],
+            })
+
+        return {
+            "patient_id": patient_id,
+            "data_source": "synthetic",
+            "research_only": True,
+            "visits": visits,
+        }
+
+    # ==================================================
+    # 3. 构造治疗条件
+    # ==================================================
+
+    @staticmethod
+    def action_vector(
+        modality,
+        dose_intensity=1.0,
+    ):
+
+        if modality not in TREATMENT_MODALITIES:
+
+            raise ValueError(
+                "未知治疗类型"
+            )
+
+        if not 0 <= dose_intensity <= 1:
+
+            raise ValueError(
+                "dose_intensity 超出范围"
+            )
+
+        action = torch.zeros(
+            TREATMENT_DIM
+        )
+
+        index = TREATMENT_MODALITIES.index(
+            modality
+        )
+
+        action[index] = 1.0
+
+        action[-1] = (
+            0.0
+            if modality == "none"
+            else dose_intensity
+        )
+
+        return action
+
+    # ==================================================
+    # 4. 完整推演
+    # ==================================================
+
+    @torch.no_grad()
+    def simulate(
+        self,
+        patient_id,
+        start_index,
+        horizon=5,
+        interval_days=30,
+        modality="none",
+        mode="replay",
+        dose_intensity=1.0,
+    ):
+
+        if patient_id not in self.patients:
+            raise KeyError("患者不存在")
+
+        if not 1 <= horizon <= 5:
+            raise ValueError("horizon 必须为1至5")
+
+        if mode not in ["replay", "simulation"]:
+            raise ValueError("未知推演模式")
+
+        trajectory = self.patients[
+            patient_id
+        ]
+
+        dataset = MSPDataset(
+            [trajectory],
+            max_visits=24,
+        )
+
+        batch = collate_trajectories(
+            [dataset[0]]
+        )
+
+        batch = normalize_batch(
+            batch,
+            self.normalizer,
+        )
+
+        length = int(
+            batch["lengths"][0].item()
+        )
+
+        if not 0 <= start_index < length:
+
+            raise ValueError(
+                "预测起点超出患者访视范围"
+            )
+
+        context_len = start_index + 1
+
+        # 只保留预测时点之前的观测。
+        history = {
+            key: batch[key][:, :context_len]
+            for key in [
+                "features",
+                "missing",
+                "delta_t",
+                "treatment",
+                "pad_mask",
+            ]
+        }
+
+        history["lengths"] = torch.tensor(
+            [context_len]
+        )
+
+        if mode == "replay":
+
+            available = (
+                length - start_index - 1
+            )
+
+            if horizon > available:
+
+                raise ValueError(
+                    f"剩余访视仅有 {available} 次"
+                )
+
+            actions = batch["treatment"][
+                :,
+                start_index:start_index + horizon,
+            ]
+
+            dt = batch["delta_t"][
+                :,
+                start_index + 1:
+                start_index + 1 + horizon,
+            ]
+
+        else:
+
+            if not 30 <= interval_days <= 120:
+
+                raise ValueError(
+                    "当前仅支持30至120天间隔"
+                )
+
+            vector = self.action_vector(
+                modality,
+                dose_intensity,
+            )
+
+            actions = vector.reshape(
+                1, 1, -1
+            ).repeat(
+                1, horizon, 1
+            )
+
+            dt = torch.full(
+                (1, horizon),
+                float(interval_days),
+            )
+
+        history = {
+            key: value.to(self.device)
+            for key, value in history.items()
+        }
+
+        output = self.model.forecast(
+            history,
+            actions.to(self.device),
+            dt.to(self.device),
+        )
+
+        raw = (
+            self.normalizer.inverse_transform(
+                output["features"].cpu()
+            )[0]
+        )
+
+        if not torch.isfinite(raw).all():
+
+            raise RuntimeError(
+                "模型输出包含非有限数值"
+            )
+
+        latent = output[
+            "latent"
+        ][0].cpu()
+
+        initial = output[
+            "initial_state"
+        ][0].cpu()
+
+        if not torch.isfinite(latent).all():
+            raise RuntimeError("隐状态异常")
+
+        if not torch.isfinite(initial).all():
+            raise RuntimeError("初始状态异常")
+
+        start_day = trajectory.visits[
+            start_index
+        ].observation.days_from_index
+
+        predictions = []
+
+        day = start_day
+
+        for step in range(horizon):
+
+            day += int(
+                dt[0, step].item()
+            )
+
+            predictions.append({
+                "step": step + 1,
+                "day": day,
+                "features": {
+                    key: float(
+                        raw[step, index].item()
+                    )
+                    for index, key
+                    in enumerate(
+                        CLINICAL_FEATURE_KEYS
+                    )
+                },
+                "latent": latent[step].tolist(),
+            })
+
+        patient = self.get_patient(
+            patient_id
+        )
+
+        # 自定义时间间隔与真实访视可能不同，
+        # 因此仅 Replay 模式返回对照目标。
+        actual = (
+            patient["visits"][
+                context_len:
+                context_len + horizon
+            ]
+            if mode == "replay"
+            else []
+        )
+
+        return {
+            "patient_id": patient_id,
+            "mode": mode,
+            "research_only": True,
+            "data_source": "synthetic",
+            "model": "MWM-O+D+P",
+            "start_index": start_index,
+            "start_day": start_day,
+            "horizon": horizon,
+            "feature_keys": list(
+                CLINICAL_FEATURE_KEYS
+            ),
+            "history": patient["visits"][
+                :context_len
+            ],
+            "actual": actual,
+            "initial_latent": initial.tolist(),
+            "predictions": predictions,
+            "warning": (
+                "合成数据科研预测，"
+                "不代表真实临床治疗效果。"
+            ),
+        }

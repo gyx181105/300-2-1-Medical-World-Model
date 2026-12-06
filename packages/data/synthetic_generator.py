@@ -166,6 +166,13 @@ class SyntheticGenerator:
             obs = Observation(
                 visit_index=v_idx,
                 days_from_index=day,
+
+                # MSP V0.1：
+                # 合成数据暂时假设观测当天即可获取。
+                # 真实医疗数据必须使用实际报告可用时间。
+                available_day=day,
+
+
                 delta_t_days=delta,
                 features=clip_features(features),
                 missing_mask=missing_mask,
@@ -342,6 +349,14 @@ class SyntheticGenerator:
         return [
             Treatment(
                 days_from_index=day,
+
+
+                 # MSP V0.1：
+                # 合成治疗事件在发生当天即可获取。
+                available_day=day,
+
+
+
                 modality=modality,
                 dose_intensity=intensity,
             )

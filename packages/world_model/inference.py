@@ -45,6 +45,10 @@ from packages.world_model.prediction_model import (
     PredictionModel,
 )
 
+from packages.world_model.residual_prediction import (
+    ResidualPredictionModel,
+)
+
 
 class WorldModelService:
 
@@ -106,7 +110,26 @@ class WorldModelService:
             rollout_steps=d_config["rollout_steps"],
         )
 
-        self.model = PredictionModel(
+        # 兼容 V0.1 和 V0.2 模型权重。
+        prediction_mode = config.get(
+            "prediction_mode",
+            "absolute",
+        )
+
+        model_classes = {
+            "absolute": PredictionModel,
+            "residual": ResidualPredictionModel,
+        }
+
+        if prediction_mode not in model_classes:
+
+            raise ValueError(
+                f"未知预测模式: {prediction_mode}"
+            )
+
+        model_class = model_classes[prediction_mode]
+
+        self.model = model_class(
             dynamics=dynamics,
             hidden_dim=config["hidden_dim"],
             rollout_steps=config["rollout_steps"],
@@ -454,6 +477,14 @@ class WorldModelService:
             "research_only": True,
             "data_source": "synthetic",
             "model": "MWM-O+D+P",
+            "model_version": self.config.get(
+                "version",
+                "0.1.0",
+            ),
+            "prediction_mode": self.config.get(
+                "prediction_mode",
+                "absolute",
+            ),
             "start_index": start_index,
             "start_day": start_day,
             "horizon": horizon,

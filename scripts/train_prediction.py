@@ -44,6 +44,10 @@ from scripts.train_observation import (
     move_batch,
 )
 
+from packages.world_model.residual_prediction import (
+    ResidualPredictionModel,
+)
+
 
 def train_epoch(
     model,
@@ -138,7 +142,7 @@ def main():
     parser.add_argument(
         "--out",
         type=Path,
-        default=Path("artifacts/mwm-p-v01"),
+        default=None,
     )
 
     parser.add_argument(
@@ -182,7 +186,25 @@ def main():
         ],
     )
 
+    parser.add_argument(
+        "--prediction-mode",
+        choices=[
+            "absolute",
+            "residual",
+        ],
+        default="absolute",
+        help="临床预测方式",
+    )
+
     args = parser.parse_args()
+
+    if args.out is None:
+
+        args.out = Path(
+            "artifacts/mwm-p-v02"
+            if args.prediction_mode == "residual"
+            else "artifacts/mwm-p-v01"
+        )
 
     if min(
         args.epochs,
@@ -296,8 +318,15 @@ def main():
     # 2. 构建预测模型
     # ==================================================
 
+    # 根据实验模式选择预测模型。
+    model_class = (
+        ResidualPredictionModel
+        if args.prediction_mode == "residual"
+        else PredictionModel
+    )
+
     model = (
-        PredictionModel
+        model_class
         .from_dynamics_checkpoint(
             checkpoint_path,
             hidden_dim=128,
@@ -320,7 +349,17 @@ def main():
 
     config = {
         "model": "MWM-P",
-        "version": "0.1.0",
+        "version": (
+            "0.2.0"
+            if args.prediction_mode == "residual"
+            else "0.1.0"
+        ),
+        "prediction_mode": args.prediction_mode,
+        "anchor_type": (
+            "last_observed"
+            if args.prediction_mode == "residual"
+            else None
+        ),
         "research_only": True,
         "data": str(args.data),
         "dynamics_checkpoint": str(
@@ -375,10 +414,50 @@ def main():
 
     history = []
 
+    # 验证残差模型在训练开始时
+    # 是否严格等价于持续性基线。
+
+    if args.prediction_mode == "residual":
+
+        initial_report = evaluate_prediction(
+            model,
+            loaders["val"],
+            device,
+            normalizer,
+            max_horizon=args.rollout_steps,
+        )
+
+        for item in initial_report["rollout"]:
+
+            if not math.isclose(
+                item["mse"],
+                item["baseline_mse"],
+                rel_tol=1e-6,
+                abs_tol=1e-8,
+            ):
+
+                raise RuntimeError(
+                    "残差模型零初始化验证失败"
+                )
+
+        save_json(
+            args.out / "initial_evaluation.json",
+            initial_report,
+        )
+
+        print(
+            "Residual initialization: PASSED"
+        )
+
+        print(
+            "Initial Validation MSE:",
+            initial_report["mse"],
+        )
+
     for epoch in range(
         1,
         args.epochs + 1,
-    ):
+        ):
 
         train_loss = train_epoch(
             model,
@@ -495,6 +574,8 @@ def main():
 
     report = {
         "model": "MWM-P",
+        "version": config["version"],
+        "prediction_mode": config["prediction_mode"],
         "research_only": True,
         "best_epoch": best_epoch,
         "best_val_loss": best_val,

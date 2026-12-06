@@ -10,6 +10,7 @@ import {
 
 import MetricCard from "../components/MetricCard"
 import LossChart from "../components/LossChart"
+import JointTrainingMonitor from "../components/JointTrainingMonitor"
 import FeatureEvaluation from "../components/FeatureEvaluation"
 import DynamicsEvaluation from "../components/DynamicsEvaluation"
 import type { Evaluation } from "../types/trading"
@@ -69,6 +70,7 @@ export default function TrainingPage({
   // 优先展示正式实验，而不是 smoke test。
   const runId =
     selected ||
+    runs.find(r => r.id === "mwm-j-v01")?.id ||
     runs.find(r => r.id === "mwm-p-v01")?.id ||
     runs.find(r => r.id === "mwm-o-v01")?.id ||
     runs[0]?.id ||
@@ -214,7 +216,7 @@ export default function TrainingPage({
             />
 
             <MetricCard
-              label={detail.model === "MWM-P" ? "Step 1 MSE" : "Test MSE"}
+              label={["MWM-P", "MWM-J"].includes(detail.model) ? "Step 1 MSE" : "Test MSE"}
               value={fmt(evaluation?.test.mse)}
             />
 
@@ -237,12 +239,12 @@ export default function TrainingPage({
               label={
                 detail.model === "MWM-D"
                   ? "Cosine Similarity"
-                  : detail.model === "MWM-P" ? "Clinical Targets" : "Masked Targets"
+                  : ["MWM-P", "MWM-J"].includes(detail.model) ? "Clinical Targets" : "Masked Targets"
               }
               value={
                 detail.model === "MWM-D"
                   ? fmt(evaluation?.test.cosine_similarity)
-                  : (detail.model === "MWM-P" ? evaluation?.test.count : evaluation?.test.masked_count) ?? "—"
+                  : (["MWM-P", "MWM-J"].includes(detail.model) ? evaluation?.test.count : evaluation?.test.masked_count) ?? "—"
               }
             />
 
@@ -280,7 +282,7 @@ export default function TrainingPage({
               </div>
 
               {tab === "Training Curve" && (
-                <LossChart
+                detail.model === "MWM-J" ? <JointTrainingMonitor history={history} config={detail.config} /> : <LossChart
                   history={history}
                   bestEpoch={detail.best_epoch}
                 />

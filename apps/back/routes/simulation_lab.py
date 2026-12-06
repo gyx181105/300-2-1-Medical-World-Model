@@ -33,28 +33,34 @@ DATA_ROOT = Path(
 )
 
 
-@lru_cache(maxsize=1)
-def load_service():
+def model_paths():
+    paths = {"default": CHECKPOINT}
+    for folder in sorted(CHECKPOINT.parent.parent.glob("mwm-p-*")):
+        if folder.is_symlink() or not folder.is_dir():
+            continue
+        paths[folder.name] = folder / "best.pt"
+    return {key: path for key, path in paths.items()
+            if path.is_file() and (path.parent / "evaluation.json").is_file()
+            and (path.parent / "splits.json").is_file()}
+
+
+@lru_cache(maxsize=3)
+def load_service(checkpoint: Path, revision: int):
     from packages.world_model.inference import WorldModelService
 
     return WorldModelService(
-        checkpoint_path=CHECKPOINT,
+        checkpoint_path=checkpoint,
         data_root=DATA_ROOT,
         device="cpu",
     )
 
 
-def get_service():
-    if not CHECKPOINT.is_file() or not (
-        CHECKPOINT.parent / "evaluation.json"
-    ).is_file():
-        raise HTTPException(
-            503,
-            "MWM-P 权重或评估报告尚未生成",
-        )
-
+def get_service(model_id: str = "default"):
+    checkpoint = model_paths().get(model_id)
+    if checkpoint is None:
+        raise HTTPException(503, "模型产物尚未就绪")
     try:
-        return load_service()
+        return load_service(checkpoint, checkpoint.stat().st_mtime_ns)
     except Exception as exc:
         raise HTTPException(
             503,
@@ -63,6 +69,7 @@ def get_service():
 
 
 class SimulationRequest(BaseModel):
+    model_id: str = "default"
     patient_id: str
     start_index: int = Field(ge=0)
     mode: Literal["replay", "simulation"] = "replay"
@@ -82,14 +89,10 @@ def status():
     except Exception:
         pass
 
-    ready = (
-        CHECKPOINT.is_file()
-        and (CHECKPOINT.parent / "evaluation.json").is_file()
-        and (DATA_ROOT / "manifest.json").is_file()
-    )
-
+    models = [{"id": key, "label": path.parent.name} for key, path in model_paths().items()]
     return {
-        "ready": ready,
+        "models": models,
+        "ready": bool(models) and (DATA_ROOT / "manifest.json").is_file(),
         "research_only": True,
         "data_source": "synthetic",
         "model": "MWM-O+D+P",
@@ -101,14 +104,14 @@ def status():
 
 
 @router.get("/patients")
-def patients():
-    return {"patients": get_service().list_patients()}
+def patients(model_id: str = "default"):
+    return {"patients": get_service(model_id).list_patients()}
 
 
 @router.get("/patients/{patient_id}")
-def patient(patient_id: str):
+def patient(patient_id: str, model_id: str = "default"):
     try:
-        return get_service().get_patient(patient_id)
+        return get_service(model_id).get_patient(patient_id)
     except KeyError as exc:
         raise HTTPException(404, "患者不存在") from exc
 
@@ -116,7 +119,7 @@ def patient(patient_id: str):
 @router.post("/forecast")
 def forecast(request: SimulationRequest):
     try:
-        return get_service().simulate(**request.model_dump())
+        return get_service(request.model_id).simulate(**request.model_dump(exclude={"model_id"}))
     except KeyError as exc:
         raise HTTPException(404, "患者不存在") from exc
     except ValueError as exc:

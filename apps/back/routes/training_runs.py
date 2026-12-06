@@ -1,0 +1,198 @@
+
+"""
+MWM Studio 训练实验接口。
+
+直接读取模型训练产物：
+    config.json
+    history.json
+    evaluation.json
+
+不加载 PyTorch 权重，不依赖数据库。
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+from pathlib import Path
+
+from fastapi import APIRouter, HTTPException
+
+
+router = APIRouter(
+    prefix="/api/v1/training/runs",
+    tags=["Training Runs"],
+)
+
+PROJECT_ROOT = Path(__file__).resolve().parents[3]
+
+ARTIFACTS_DIR = Path(
+    os.environ.get(
+        "MWM_ARTIFACTS_DIR",
+        str(PROJECT_ROOT / "artifacts"),
+    )
+).resolve()
+
+
+def read_json(path: Path, default=None):
+    """读取训练产物，处理训练过程中的并发写入。"""
+
+    if not path.exists():
+        return default
+
+    try:
+        return json.loads(
+            path.read_text(encoding="utf-8")
+        )
+    except (OSError, ValueError):
+        raise HTTPException(
+            status_code=503,
+            detail="训练产物暂不可读，请稍后刷新",
+        )
+
+
+def resolve_run(run_id: str) -> Path:
+    """限制目录访问范围，防止路径穿越。"""
+
+    if not re.fullmatch(
+        r"[A-Za-z0-9_-]+", run_id
+    ):
+        raise HTTPException(400, "Invalid run ID")
+
+    path = (ARTIFACTS_DIR / run_id).resolve()
+
+    if (
+        path.parent != ARTIFACTS_DIR
+        or not path.is_dir()
+        or not (path / "config.json").is_file()
+    ):
+        raise HTTPException(404, "Run not found")
+
+    return path
+
+
+def summarize_run(path: Path) -> dict:
+
+    config = read_json(
+        path / "config.json", {}
+    )
+
+    history = read_json(
+        path / "history.json", []
+    )
+
+    evaluation = read_json(
+        path / "evaluation.json"
+    )
+
+    latest = history[-1] if history else {}
+
+    # 没有最终评估报告，不代表进程一定正在运行。
+    status = (
+        "completed"
+        if evaluation is not None
+        else "incomplete"
+    )
+
+    return {
+        "id": path.name,
+        "model": config.get("model", "Unknown"),
+        "version": config.get("version"),
+        "status": status,
+        "research_only": True,
+        "epoch": latest.get("epoch", 0),
+        "max_epochs": config.get("epochs"),
+        "train_loss": latest.get("train_loss"),
+        "val_loss": latest.get("val_loss"),
+        "best_epoch": (
+            evaluation.get("best_epoch")
+            if evaluation else None
+        ),
+        "test_mse": (
+            evaluation.get("test", {}).get("mse")
+            if evaluation else None
+        ),
+        "improvement": (
+            evaluation.get("test", {}).get(
+                "improvement"
+            )
+            if evaluation else None
+        ),
+    }
+
+
+@router.get("")
+def list_runs():
+
+    if not ARTIFACTS_DIR.exists():
+        return {"runs": []}
+
+    runs = []
+
+    for path in sorted(ARTIFACTS_DIR.iterdir()):
+
+        if path.is_symlink():
+            continue
+
+        if not path.is_dir():
+            continue
+
+        if not (path / "config.json").is_file():
+            continue
+
+        runs.append(summarize_run(path))
+
+    return {"runs": runs}
+
+
+@router.get("/{run_id}")
+def get_run(run_id: str):
+
+    path = resolve_run(run_id)
+
+    # 仅展示允许的训练产物，不提供任意文件读取。
+    allowed_files = [
+        "best.pt",
+        "encoder.pt",
+        "config.json",
+        "history.json",
+        "evaluation.json",
+        "splits.json",
+    ]
+
+    files = []
+
+    for name in allowed_files:
+
+        file = path / name
+
+        if file.is_file():
+            files.append({
+                "name": name,
+                "size_bytes": file.stat().st_size,
+            })
+
+    return {
+        **summarize_run(path),
+        "config": read_json(
+            path / "config.json", {}
+        ),
+        "evaluation": read_json(
+            path / "evaluation.json"
+        ),
+        "files": files,
+    }
+
+
+@router.get("/{run_id}/history")
+def get_history(run_id: str):
+
+    path = resolve_run(run_id)
+
+    return {
+        "run_id": run_id,
+        "history": read_json(
+            path / "history.json", []
+        ),
+    }

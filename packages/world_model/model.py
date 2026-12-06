@@ -53,7 +53,15 @@ class HCCWorldModel(nn.Module):
         treatment: torch.Tensor,
     ) -> torch.Tensor:
         miss = missing.float()
-        obs = features * (1.0 - miss)
+
+        # 使用 masked_fill 屏蔽不可观测信息。
+        # 相比乘法，可以避免缺失位置 NaN * 0
+        # 仍然产生 NaN 的问题。
+        obs = features.masked_fill(
+            missing.bool(),
+            0.0,
+)
+
         dt = torch.log1p(torch.clamp(delta_t, min=0.0)).unsqueeze(-1)
         return torch.cat([obs, miss, dt, treatment], dim=-1)
 
@@ -78,7 +86,14 @@ class HCCWorldModel(nn.Module):
         a_t = treatment[:, :-1, :]
         dt_next = delta_t[:, 1:]
         z_next = self.dynamics(z_t, a_t, dt_next)
-        x_curr = features[:, :-1, :]
+
+        # 残差预测的基准只能来自可观测值
+        # 禁止使用缺失位置的模拟真实数值
+        x_curr = features[:,:-1,:].masked_fill(
+            missing[:,:-1,:].bool(),
+            0.0,
+        )
+
         pred = self._decode_next(z_next, x_curr)
 
         target = features[:, 1:, :]
@@ -143,7 +158,12 @@ class HCCWorldModel(nn.Module):
         x_in = self.build_input(feat_ctx, miss_ctx, dt_ctx, treat_ctx)
         _, z_seq = self.encoder(x_in)
         z = z_seq[:, -1, :]
-        x = feat_ctx[:, -1, :]
+
+        #自由预测的起点同样不能读取缺省值
+        x = feat_ctx[:,-1,:].masked_fill(
+            miss_ctx[:,-1,:].bool(),
+            0.0,
+        )
 
         last_a = treat_ctx[:, -1, :]
         mean_dt = []

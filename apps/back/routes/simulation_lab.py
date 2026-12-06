@@ -35,7 +35,7 @@ DATA_ROOT = Path(
 
 def model_paths():
     paths = {"default": CHECKPOINT}
-    for folder in sorted(CHECKPOINT.parent.parent.glob("mwm-p-*")):
+    for folder in sorted([*CHECKPOINT.parent.parent.glob("mwm-p-*"), *CHECKPOINT.parent.parent.glob("mwm-j-*")]):
         if folder.is_symlink() or not folder.is_dir():
             continue
         paths[folder.name] = folder / "best.pt"

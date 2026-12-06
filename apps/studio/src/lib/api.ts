@@ -3,7 +3,7 @@ import type {
       TrainingRun,
       TrainingDetail,
       HistoryPoint,
-    } from "../types/training"
+    } from "../types/trading"
     
     const BASE = "/api/v1/training/runs"
     

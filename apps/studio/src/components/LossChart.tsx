@@ -13,7 +13,7 @@ import {
     
     import type {
       HistoryPoint,
-    } from "../types/training"
+    } from "../types/trading"
     
     interface Props {
       history: HistoryPoint[]
@@ -33,7 +33,7 @@ import {
           </h2>
     
           <p className="text-xs muted mt-1 mb-5">
-            Standardized MSE · Lower is better
+            Training objective · Lower is better
           </p>
     
           {history.length === 0 ? (
@@ -101,7 +101,7 @@ import {
                 />
     
                 <Line
-                  name="Mean Baseline"
+                  name="Validation Baseline"
                   type="linear"
                   dataKey="val_baseline_mse"
                   stroke="#a1a1aa"

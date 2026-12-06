@@ -4,7 +4,7 @@ export interface RolloutMetric {
       rmse: number
       baseline_mse: number
       baseline_rmse: number
-      cosine_similarity: number
+      cosine_similarity?: number
       improvement: number | null
       count: number
     }

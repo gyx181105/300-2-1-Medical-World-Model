@@ -6,6 +6,7 @@ import {
   LayoutDashboard,
   ChartNoAxesCombined,
   Menu,
+  Workflow,
 } from "lucide-react"
 
 import { ModeToggle } from "@/components/mode-toggle"
@@ -35,6 +36,7 @@ const navigation = [
         path: "/evaluation",
         icon: ChartNoAxesCombined,
       },
+      { name: "Simulation Lab", path: "/simulation", icon: Workflow },
     ],
   },
 ]

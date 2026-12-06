@@ -37,6 +37,7 @@ function EvaluationPanels({
       {evaluation.test.rollout && (
         <DynamicsEvaluation
           rollout={evaluation.test.rollout}
+          model={evaluation.model}
         />
       )}
 
@@ -68,6 +69,7 @@ export default function TrainingPage({
   // 优先展示正式实验，而不是 smoke test。
   const runId =
     selected ||
+    runs.find(r => r.id === "mwm-p-v01")?.id ||
     runs.find(r => r.id === "mwm-o-v01")?.id ||
     runs[0]?.id ||
     ""
@@ -207,12 +209,12 @@ export default function TrainingPage({
             />
 
             <MetricCard
-              label="Validation MSE"
+              label="Validation Objective"
               value={fmt(evaluation?.best_val_loss)}
             />
 
             <MetricCard
-              label="Test MSE"
+              label={detail.model === "MWM-P" ? "Step 1 MSE" : "Test MSE"}
               value={fmt(evaluation?.test.mse)}
             />
 
@@ -235,12 +237,12 @@ export default function TrainingPage({
               label={
                 detail.model === "MWM-D"
                   ? "Cosine Similarity"
-                  : "Masked Targets"
+                  : detail.model === "MWM-P" ? "Clinical Targets" : "Masked Targets"
               }
               value={
                 detail.model === "MWM-D"
                   ? fmt(evaluation?.test.cosine_similarity)
-                  : evaluation?.test.masked_count ?? "—"
+                  : (detail.model === "MWM-P" ? evaluation?.test.count : evaluation?.test.masked_count) ?? "—"
               }
             />
 

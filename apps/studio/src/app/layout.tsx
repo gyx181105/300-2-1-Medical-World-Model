@@ -36,6 +36,7 @@ const navigation = [
         path: "/evaluation",
         icon: ChartNoAxesCombined,
       },
+      { name: "Benchmark Center", path: "/benchmark", icon: ChartNoAxesCombined },
       { name: "Simulation Lab", path: "/simulation", icon: Workflow },
     ],
   },

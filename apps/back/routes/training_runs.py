@@ -154,6 +154,8 @@ def get_run(run_id: str):
     # 仅展示允许的训练产物，不提供任意文件读取。
     allowed_files = [
         "best.pt",
+        "last.pt",
+        "initial_evaluation.json",
         "encoder.pt",
         "dynamics.pt",
         "predictor.pt",

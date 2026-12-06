@@ -155,6 +155,8 @@ def get_run(run_id: str):
     allowed_files = [
         "best.pt",
         "encoder.pt",
+        "dynamics.pt",
+        "predictor.pt",
         "config.json",
         "history.json",
         "evaluation.json",

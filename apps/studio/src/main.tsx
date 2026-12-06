@@ -18,6 +18,7 @@ import Layout from "./app/layout"
 import OverviewPage from "./pages/OverviewPage"
 import TrainingPage from "./pages/TrainingPage"
 import SimulationPage from "./pages/SimulationPage"
+import BenchmarkPage from "./pages/BenchmarkPage"
 
 import "./global.css"
 
@@ -45,6 +46,7 @@ createRoot(
                 path="/evaluation"
                 element={<TrainingPage evaluationOnly />}
               />
+              <Route path="/benchmark" element={<BenchmarkPage />} />
               <Route path="/simulation" element={<SimulationPage />} />
               <Route path="*" element={<Navigate to="/" replace />} />
             </Route>

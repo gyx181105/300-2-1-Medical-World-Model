@@ -16,8 +16,10 @@ import {
     
     export default function DynamicsEvaluation({
       rollout,
+      model = "MWM-D",
     }: {
       rollout: RolloutMetric[]
+      model?: string
     }) {
     
       const data = rollout.map(item => ({
@@ -43,7 +45,7 @@ import {
             </h2>
     
             <p className="text-xs muted mt-1 mb-5">
-              连续病程推演 · Latent MSE
+              连续病程推演 · {model === "MWM-P" ? "Clinical normalized MSE" : "Latent MSE"}
             </p>
     
             <ResponsiveContainer
@@ -74,7 +76,7 @@ import {
                 />
     
                 <Line
-                  name="MWM-D"
+                  name={model}
                   dataKey="mse"
                   stroke="#dc2626"
                   strokeWidth={2}
@@ -109,7 +111,7 @@ import {
                   {[
                     "Horizon",
                     "Samples",
-                    "Latent MSE",
+                    model === "MWM-P" ? "Clinical MSE" : "Latent MSE",
                     "Persistence",
                     "Reduction",
                     "Cosine",
@@ -168,7 +170,7 @@ import {
                     </td>
     
                     <td className="p-4">
-                      {item.cosine_similarity.toFixed(4)}
+                      {item.cosine_similarity?.toFixed(4) ?? "—"}
                     </td>
     
                   </tr>

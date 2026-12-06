@@ -241,6 +241,29 @@ class Observation(_SchemaBase):
                 )
         return self
 
+    # 数据实际可用时间。
+    # 例如：Day 0 采血，Day 1 获得检验报告。
+    # None 表示可用时间未知，不能直接认为数据当天可用。
+    available_day: Optional[int] = Field(
+        default=None,
+        ge=0,
+        description="观测结果实际可用的病程天数",
+    )
+
+    @model_validator(mode="after")
+    def _validate_available_day(self) -> Observation:
+        """观测结果不能早于观测发生时间。"""
+
+        if (
+            self.available_day is not None
+            and self.available_day < self.days_from_index
+        ):
+            raise ValueError(
+                "available_day 不能早于 days_from_index"
+            )
+
+        return self
+
 
 # ---------------------------------------------------------------------------
 # Treatment / Outcome：动作与标签
@@ -259,6 +282,28 @@ class Treatment(_SchemaBase):
         description="相对强度/完成度，合成假设，非真实药代剂量",
     )
     notes: Optional[str] = Field(default=None, max_length=500)
+
+    # 医疗干预记录实际可用时间。
+    # 治疗发生时间与记录录入时间可能不同。
+    available_day: Optional[int] = Field(
+        default=None,
+        ge=0,
+        description="治疗记录实际可用的病程天数",
+    )
+
+    @model_validator(mode="after")
+    def _validate_available_day(self) -> Treatment:
+        """治疗记录不能早于治疗实际发生时间。"""
+
+        if (
+            self.available_day is not None
+            and self.available_day < self.days_from_index
+        ):
+            raise ValueError(
+                "治疗记录可用时间不能早于治疗发生时间"
+            )
+
+        return self
 
 
 class Outcome(_SchemaBase):

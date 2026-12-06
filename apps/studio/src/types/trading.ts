@@ -50,7 +50,9 @@ export interface Evaluation {
     masked_count?: number
     observed_count?: number
     actual_mask_ratio?: number
-    per_feature: Record<string, FeatureMetrics>
+    baseline_type?: string
+    metric_space?: string
+    per_feature?: Record<string, FeatureMetrics>
   }
 }
 

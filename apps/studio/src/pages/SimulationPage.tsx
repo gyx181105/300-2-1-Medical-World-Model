@@ -1,0 +1,61 @@
+import { useState } from "react"
+import { useQuery, useMutation } from "@tanstack/react-query"
+import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ReferenceLine, ResponsiveContainer } from "recharts"
+import { Button } from "@/components/ui/button"
+
+type Visit = { index: number; day: number; features: Record<string, number | null>; treatments: string[] }
+type Forecast = { patient_id: string; mode: string; start_day: number; history: Visit[]; actual: Visit[]; initial_latent: number[]; predictions: { step: number; day: number; features: Record<string, number>; latent: number[] }[]; warning: string }
+type Status = { ready: boolean; treatments: string[]; max_horizon: number }
+const base = "/api/v1/simulation"
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const response = await fetch(base + path, { cache: "no-store", ...init })
+  if (!response.ok) {
+    const body = await response.json().catch(() => null)
+    throw new Error(typeof body?.detail === "string" ? body.detail : "API " + response.status)
+  }
+  return response.json() as Promise<T>
+}
+const units: Record<string,string> = { afp:"ng/mL", alt:"U/L", ast:"U/L", tbil:"μmol/L", albumin:"g/L", inr:"", platelet:"×10⁹/L", creatinine:"mg/dL", tumor_size_cm:"cm", tumor_number:"count" }
+const fmt = (v: number | null | undefined) => v == null ? "—" : v.toLocaleString(undefined,{maximumFractionDigits: 3})
+export default function SimulationPage() {
+  const [patient,setPatient] = useState("")
+  const [start,setStart] = useState(0)
+  const [mode,setMode] = useState<"replay"|"simulation">("replay")
+  const [horizon,setHorizon] = useState(3)
+  const [interval,setInterval] = useState(30)
+  const [modality,setModality] = useState("none")
+  const [dose,setDose] = useState(1)
+  const [feature,setFeature] = useState("afp")
+  const status = useQuery({queryKey:["sim-status"],queryFn:()=>request<Status>("/status"),refetchInterval:5000})
+  const patients = useQuery({queryKey:["sim-patients"],queryFn:()=>request<{patients:{patient_id:string;visits:number}[]}>("/patients"),enabled:status.data?.ready===true})
+  const id = patient || patients.data?.patients[0]?.patient_id || ""
+  const detail = useQuery({queryKey:["sim-patient",id],queryFn:()=>request<{visits:Visit[]}>("/patients/"+encodeURIComponent(id)),enabled:!!id && status.data?.ready===true})
+  const visits = detail.data?.visits ?? []
+  const max = Math.max(0,Math.min(5,mode==="replay"?visits.length-start-1:5))
+  const steps = Math.min(horizon,max)
+  const mutation = useMutation({mutationFn:()=>request<Forecast>("/forecast",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({patient_id:id,start_index:start,mode,horizon:steps,interval_days:interval,modality,dose_intensity:dose})})})
+  const result = mutation.data
+  const error = status.error || patients.error || detail.error || mutation.error
+  const chart = result ? [...result.history.map(v=>({day:v.day,history:v.features[feature],actual:v.day===result.start_day?v.features[feature]:null,prediction:v.day===result.start_day?v.features[feature]:null})),...result.predictions.map(v=>({day:v.day,history:null,actual:result.actual.find(a=>a.day===v.day)?.features[feature]??null,prediction:v.features[feature]}))] : []
+  const latent = result ? [result.initial_latent,...result.predictions.map(p=>p.latent)] : []
+  const scale = Math.max(0.000001,...latent.flat().map(Math.abs))
+  return <div className="space-y-5">
+    <header><h1 className="text-2xl font-semibold tracking-tight">Patient Simulation Lab</h1><p className="text-xs muted mt-1">O → D → P · 合成患者病程推演 · Research only</p></header>
+    {error && <div role="alert" className="panel p-4 text-sm text-red-500">{String(error)}。请检查 Studio 后端及模型产物。</div>}
+    {!status.data?.ready && <section className="panel p-5 text-sm muted">{status.isPending?"正在检查模型状态…":"模型尚未就绪，请确认 Simulation API、best.pt、evaluation.json 和数据集。"} <Button variant="outline" onClick={()=>void status.refetch()}>Refresh</Button></section>}
+    {status.data?.ready && <section className="panel p-5 space-y-4">
+      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        <label className="grid gap-1 text-xs muted">Patient<select className="control" value={id} disabled={mutation.isPending} onChange={e=>{setPatient(e.target.value);setStart(0);mutation.reset()}}>{(patients.data?.patients??[]).map(p=><option key={p.patient_id}>{p.patient_id}</option>)}</select></label>
+        <label className="grid gap-1 text-xs muted">Start visit<select className="control" value={start} disabled={mutation.isPending} onChange={e=>{setStart(Number(e.target.value));mutation.reset()}}>{visits.map(v=><option key={v.index} value={v.index}>Visit {v.index+1} · Day {v.day}</option>)}</select></label>
+        <label className="grid gap-1 text-xs muted">Mode<select className="control" value={mode} disabled={mutation.isPending} onChange={e=>{setMode(e.target.value as typeof mode);mutation.reset()}}><option value="replay">历史回放</option><option value="simulation">情景推演</option></select></label>
+        <label className="grid gap-1 text-xs muted">Horizon<select className="control" value={steps} disabled={mutation.isPending} onChange={e=>{setHorizon(Number(e.target.value));mutation.reset()}}>{max===0&&<option value={0}>无后续访视</option>}{Array.from({length:max},(_,i)=><option key={i} value={i+1}>{i+1} steps</option>)}</select></label>
+        {mode==="simulation"&&<><label className="grid gap-1 text-xs muted">Interval<select className="control" value={interval} disabled={mutation.isPending} onChange={e=>{setInterval(Number(e.target.value));mutation.reset()}}>{[30,60,90,120].map(d=><option key={d} value={d}>{d} days</option>)}</select></label><label className="grid gap-1 text-xs muted">Treatment<select className="control" value={modality} disabled={mutation.isPending} onChange={e=>{setModality(e.target.value);mutation.reset()}}>{status.data.treatments.map(t=><option key={t}>{t}</option>)}</select></label><label className="grid gap-1 text-xs muted">Dose intensity · {dose.toFixed(1)}<input type="range" min={0} max={1} step={0.1} value={dose} disabled={mutation.isPending||modality==="none"} onChange={e=>{setDose(Number(e.target.value));mutation.reset()}}/></label></>}
+      </div>
+      <div className="flex flex-wrap items-center justify-between gap-3"><p className="text-xs muted">{mode==="replay"?"使用历史实际治疗与时间间隔进行回顾性预测。":"固定假设治疗条件，不代表因果治疗效果。"}</p><Button disabled={!id||!visits.length||steps===0||mutation.isPending} onClick={()=>mutation.mutate()}>{mutation.isPending?"推演中…":"Run forecast"}</Button></div>
+    </section>}
+    {result && <><div className="grid grid-cols-3 gap-3">{[["Patient",result.patient_id],["Latent dimensions",result.initial_latent.length],["Forecast steps",result.predictions.length]].map(([k,v])=><div key={k} className="panel p-4"><div className="text-xs muted">{k}</div><div className="text-xl font-semibold mt-2">{v}</div></div>)}</div>
+      <section className="panel p-5"><div className="flex justify-between items-center gap-3 mb-4"><h2 className="text-sm font-semibold">Clinical trajectory</h2><select className="control" value={feature} onChange={e=>setFeature(e.target.value)}>{Object.keys(units).map(k=><option key={k}>{k}</option>)}</select></div><p className="text-xs muted mb-3">{feature} · {units[feature]} · Day from index</p><ResponsiveContainer width="100%" height={320}><LineChart data={chart}><CartesianGrid stroke="var(--border)" vertical={false}/><XAxis dataKey="day" type="number" domain={["dataMin","dataMax"]}/><YAxis/><Tooltip/><Legend/><ReferenceLine x={result.start_day} stroke="#888" strokeDasharray="4 4"/><Line dataKey="history" name="History" stroke="#64748b" connectNulls={false}/><Line dataKey="actual" name="Actual" stroke="#0d9488" connectNulls={false}/><Line dataKey="prediction" name="Forecast" stroke="#dc2626" connectNulls={false}/></LineChart></ResponsiveContainer></section>
+      <section className="panel p-5"><h2 className="text-sm font-semibold mb-4">Latent state evolution · {result.initial_latent.length}D</h2><div className="overflow-x-auto"><div className="min-w-[640px] space-y-1">{latent.map((row,i)=><div key={i} className="flex gap-1 items-center"><span className="text-xs muted w-10 shrink-0">T+{i}</span><div className="flex flex-1 gap-px">{row.map((v,j)=><div key={j} title={"Dimension "+(j+1)+": "+v.toFixed(4)} className="flex-1 h-5 rounded-[1px]" style={{background:v<0?"#2563eb":"#dc2626",opacity:0.08+0.92*Math.abs(v)/scale}}/>)}</div></div>)}</div></div><p className="text-xs muted mt-3">蓝色负值 / 红色正值 · 全图统一绝对值尺度 · 隐状态维度无直接临床含义</p></section>
+      <section className="panel overflow-x-auto"><h2 className="p-4 text-sm font-semibold">Clinical outputs · {feature}</h2><table className="w-full text-xs text-left"><thead><tr>{["Step","Day","Forecast","Actual","Absolute error"].map(k=><th key={k} className="p-3 muted">{k}</th>)}</tr></thead><tbody>{result.predictions.map(p=>{const a=result.actual.find(v=>v.day===p.day)?.features[feature];return <tr key={p.step} className="border-t border-border"><td className="p-3">{p.step}</td><td className="p-3">{p.day}</td><td className="p-3">{fmt(p.features[feature])}</td><td className="p-3">{fmt(a)}</td><td className="p-3">{fmt(a==null?null:Math.abs(a-p.features[feature]))}</td></tr>})}</tbody></table></section><p className="text-xs muted">{result.warning} 原始输出未作临床范围修正。</p></>}
+  </div>
+}

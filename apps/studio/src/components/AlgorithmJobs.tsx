@@ -1,0 +1,46 @@
+import { useState } from "react"
+import { useQuery, useQueryClient } from "@tanstack/react-query"
+
+const base = "/api/v1/algorithm-jobs"
+type Job = {id:string; status:string; config:Record<string,unknown>}
+async function request<T>(path:string, body?:unknown):Promise<T> {
+  const res = await fetch(base+path, body === undefined ? {cache:"no-store"} : {method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)})
+  if (!res.ok) throw new Error(await res.text())
+  return res.json() as Promise<T>
+}
+export default function AlgorithmJobs() {
+  const client = useQueryClient()
+  const [config,setConfig] = useState({algorithm:"mlp",gate:"exponential",tau_days:30,epochs:100,batch_size:32,lr:0.001,patience:15,rollout_steps:3,device:"auto",data:"msp-v01",observation:"mwm-o-v01"})
+  const [selected,setSelected] = useState("")
+  const [busy,setBusy] = useState(false)
+  const [error,setError] = useState("")
+  const registry = useQuery({queryKey:["algorithm-registry"],queryFn:()=>request<{algorithms:string[];gates:string[]}>("/registry")})
+  const jobs = useQuery({queryKey:["algorithm-jobs"],queryFn:()=>request<{jobs:Job[]}>(""),refetchInterval:2000})
+  const log = useQuery({queryKey:["algorithm-log",selected],queryFn:()=>request<{job:Job;log:string}>("/"+selected+"/log"),enabled:!!selected,refetchInterval:2000})
+  async function action(path:string, body:unknown) {
+    setBusy(true);setError("")
+    try {
+      const job = await request<Job>(path,body)
+      setSelected(job.id)
+      await client.invalidateQueries({queryKey:["algorithm-jobs"]})
+      await client.invalidateQueries({queryKey:["algorithm-log"]})
+    } catch(e) {setError(String(e))} finally {setBusy(false)}
+  }
+  return <section className="panel p-4 space-y-4">
+    <h2 className="font-semibold">Create dynamics experiment</h2>
+    <p className="text-xs muted">Local single-worker training. One active job at a time. Source IDs refer to directories under artifacts.</p>
+    <form className="space-y-3" onSubmit={e=>{e.preventDefault();void action("",config)}}>
+      <div className="grid gap-3 md:grid-cols-3">
+        <label className="text-xs">Algorithm<select className="control w-full" value={config.algorithm} onChange={e=>setConfig({...config,algorithm:e.target.value})}>{registry.data?.algorithms.map(v=><option key={v}>{v}</option>)}</select></label>
+        {config.algorithm==="time_gated_residual"&&<label className="text-xs">Time gate<select className="control w-full" value={config.gate} onChange={e=>setConfig({...config,gate:e.target.value})}>{registry.data?.gates.map(v=><option key={v}>{v}</option>)}</select></label>}
+        <label className="text-xs">Device<select className="control w-full" value={config.device} onChange={e=>setConfig({...config,device:e.target.value})}>{["auto","cpu","mps","cuda"].map(v=><option key={v}>{v}</option>)}</select></label>
+        {(["data","observation"] as const).map(k=><label key={k} className="text-xs">{k}<input required className="control w-full" value={config[k]} onChange={e=>setConfig({...config,[k]:e.target.value})}/></label>)}
+        {(["epochs","batch_size","lr","patience","rollout_steps","tau_days"] as const).filter(k=>k!=="tau_days"||config.algorithm==="time_gated_residual").map(k=><label key={k} className="text-xs">{k}<input required type="number" min={k==="lr"?0.00000001:1} step={k==="lr"||k==="tau_days"?"any":1} className="control w-full" value={config[k]} onChange={e=>setConfig({...config,[k]:Number(e.target.value)})}/></label>)}
+      </div>
+      <button disabled={busy||!registry.data} className="border rounded px-4 py-2 text-sm" type="submit">Create experiment</button>
+    </form>
+    {(error||registry.error||jobs.error||log.error)&&<p role="alert" className="text-sm text-red-500 break-all">{error||String(registry.error||jobs.error||log.error)}</p>}
+    <div className="overflow-x-auto"><table className="w-full text-xs text-left"><thead><tr><th>Experiment</th><th>Status</th><th>Algorithm</th><th>Actions</th></tr></thead><tbody>{jobs.data?.jobs.map(j=><tr key={j.id} className="border-t border-border"><td className="py-2"><button className="underline" onClick={()=>setSelected(j.id)}>{j.id}</button></td><td>{j.status}</td><td>{String(j.config.algorithm)}</td><td>{j.status==="created"&&<button disabled={busy} className="border rounded px-2" onClick={()=>void action("/"+j.id+"/start",{})}>Start</button>}{j.status==="running"&&<button disabled={busy} className="border rounded px-2" onClick={()=>void action("/"+j.id+"/stop",{})}>Stop</button>}</td></tr>)}</tbody></table></div>
+    {selected&&<div><h3 className="text-xs font-semibold mb-2">Live log · {selected}</h3><pre className="max-h-80 overflow-auto whitespace-pre-wrap text-xs bg-muted p-3">{log.data?.log||"No output yet"}</pre></div>}
+  </section>
+}

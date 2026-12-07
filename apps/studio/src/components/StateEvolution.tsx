@@ -4,7 +4,7 @@ import {LineChart,Line,XAxis,YAxis,Tooltip,ResponsiveContainer,CartesianGrid,Leg
 
 type Point = {day:number;features:Record<string,number>}
 type Observed = {day:number;features:Record<string,number|null>}
-type Result = {points:Point[];warning:string;history?:Observed[];actual?:Observed[];metrics?:Record<string,{count:number;mae:number|null;rmse:number|null;bias:number|null}>}
+type Result = {points:Point[];warning:string;history?:Observed[];actual?:Observed[];persistence?:Observed[];metrics?:Record<string,{count:number;mae:number|null;rmse:number|null;bias:number|null;baseline_mae?:number|null;baseline_count?:number;mae_improvement?:number|null;initial_bias?:number|null}>}
 async function api<T>(path:string,body?:unknown):Promise<T>{
   const res=await fetch("/api/v1/state-evolution"+path,body===undefined?{cache:"no-store"}:{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)})
   if(!res.ok)throw new Error(await res.text())
@@ -26,7 +26,7 @@ export default function StateEvolution({runId}:{runId:string}){
   const current=patients.data?.patients.find(p=>p.patient_id===patient)??patients.data?.patients[0]
   const keys=Object.keys(result?.points[0]?.features??{})
   const active=keys.includes(feature)?feature:keys[0]
-  const chart = [...new Set([...(result?.history??[]),...(result?.actual??[]),...(result?.points??[])].map(p=>p.day))].sort((a,b)=>a-b).map(day=>({day,prediction:result?.points.find(p=>p.day===day)?.features[active],history:result?.history?.find(p=>p.day===day)?.features[active],actual:result?.actual?.find(p=>p.day===day)?.features[active]??(day===0?result?.history?.find(p=>p.day===0)?.features[active]:null)}))
+  const chart = [...new Set([...(result?.history??[]),...(result?.actual??[]),...(result?.points??[])].map(p=>p.day))].sort((a,b)=>a-b).map(day=>({day,persistence:result?.persistence?.find(p=>p.day===day)?.features[active]??(day===0?result?.history?.find(p=>p.day===0)?.features[active]:null),prediction:result?.points.find(p=>p.day===day)?.features[active],history:result?.history?.find(p=>p.day===day)?.features[active],actual:result?.actual?.find(p=>p.day===day)?.features[active]??(day===0?result?.history?.find(p=>p.day===0)?.features[active]:null)}))
   const metric=result?.metrics?.[active]
   const clear=()=>setResult(null)
   async function run(){
@@ -53,8 +53,9 @@ export default function StateEvolution({runId}:{runId:string}){
     <button className="border rounded px-4 py-2 text-sm" disabled={busy||!current||dose<0||dose>1} onClick={()=>void run()}>{busy?"Running…":"Run forecast"}</button>
     {(error||patients.error)&&<p role="alert" className="text-red-500 text-xs">{error||String(patients.error)}</p>}
     {result&&<><label className="text-xs">Clinical feature<select className="control" value={active} onChange={e=>setFeature(e.target.value)}>{keys.map(k=><option key={k}>{k}</option>)}</select></label>
-      {metric&&<div className="grid grid-cols-4 gap-2 text-sm">{Object.entries(metric).map(([k,v])=><div key={k} className="border rounded p-2"><div className="muted text-xs">{k.toUpperCase()}</div>{v==null?"—":v.toFixed(k==="count"?0:3)}</div>)}</div>}
-      <ResponsiveContainer width="100%" height={300}><LineChart data={chart}><CartesianGrid vertical={false}/><XAxis dataKey="day" type="number" domain={["dataMin","dataMax"]}/><YAxis domain={["auto","auto"]}/><Tooltip/><Legend/><ReferenceLine x={0} stroke="#64748b" strokeDasharray="4 4"/><Line dataKey="prediction" name="Prediction" stroke="#dc2626" dot connectNulls={false}/>{result.history&&<Line dataKey="history" name="Historical observation" stroke="#94a3b8" dot connectNulls={false}/>}{result.actual&&<Line dataKey="actual" name="Recorded follow-up" stroke="#16a34a" strokeDasharray="4 3" dot connectNulls={false}/>}</LineChart></ResponsiveContainer>
+      {metric&&<div className="grid grid-cols-4 gap-2 text-sm">{Object.entries(metric).map(([k,v])=><div key={k} className="border rounded p-2"><div className="muted text-xs">{k.toUpperCase()}</div>{v==null?"—":k==="mae_improvement"?`${(100*v).toFixed(2)}%`:v.toFixed(k.endsWith("count")?0:3)}</div>)}</div>}
+      <ResponsiveContainer width="100%" height={300}><LineChart data={chart}><CartesianGrid vertical={false}/><XAxis dataKey="day" type="number" domain={["dataMin","dataMax"]}/><YAxis domain={["auto","auto"]}/><Tooltip/><Legend/><ReferenceLine x={0} stroke="#64748b" strokeDasharray="4 4"/><Line dataKey="prediction" name="Prediction" stroke="#dc2626" dot connectNulls={false}/>{result.history&&<Line dataKey="history" name="Historical observation" stroke="#94a3b8" dot connectNulls={false}/>}{result.actual&&<Line dataKey="actual" name="Recorded follow-up" stroke="#16a34a" strokeDasharray="4 3" dot connectNulls={false}/>}{result.persistence&&<Line dataKey="persistence" name="Persistence baseline" stroke="#d97706" strokeDasharray="3 3" dot={false}/>}</LineChart></ResponsiveContainer>
+      {result.actual&&<div className="overflow-x-auto"><table className="w-full text-xs"><thead><tr>{["Day","Prediction","Observed","Error","Absolute error"].map(k=><th key={k} className="text-left p-2">{k}</th>)}</tr></thead><tbody>{result.actual.map((a,i)=>{const p=result.points[i+1]?.features[active],v=a.features[active],e=v==null||p==null?null:p-v;return <tr key={i}>{[a.day,p,v,e,e==null?null:Math.abs(e)].map((x,j)=><td key={j} className="p-2">{x==null?"—":x.toFixed(j===0?0:3)}</td>)}</tr>})}</tbody></table></div>}
       <p className="text-xs muted">{result.warning} Lines connect discrete model outputs.</p></>}
   </section>
 }

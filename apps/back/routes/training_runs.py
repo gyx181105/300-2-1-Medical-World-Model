@@ -240,6 +240,7 @@ def experiment_fingerprints(config, splits, algorithm):
     controls = {k: config.get(k) for k in (
         "seed", "hidden_dim", "epochs", "batch_size", "lr", "patience",
         "rollout_steps", "device")}
+    controls["clinical_weight"] = config.get("clinical_weight", 0.0)
     controls["time_weight"] = config.get("time_weight", 0.0)
     return {
         "protocol_id": digest(protocol),

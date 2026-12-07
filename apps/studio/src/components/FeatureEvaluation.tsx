@@ -62,7 +62,7 @@ import {
           <section className="panel p-5">
     
             <h2 className="text-sm font-semibold">
-              {evaluation.model === "MWM-P" ? "Clinical Forecast" : "Feature Reconstruction"}
+              {["MWM-P", "MWM-J"].includes(evaluation.model) ? "Clinical Forecast" : "Feature Reconstruction"}
             </h2>
     
             <p className="text-xs muted mt-1 mb-4">
@@ -107,7 +107,7 @@ import {
     
                 <Bar
                   dataKey="baseline_rmse"
-                  name={evaluation.model === "MWM-P" ? "Last observed" : "Mean Baseline"}
+                  name={["MWM-P", "MWM-J"].includes(evaluation.model) ? "Last observed" : evaluation.model === "MWM-D" ? "Decoded persistence" : "Mean Baseline"}
                   fill="#a1a1aa"
                   barSize={9}
                   radius={[0, 2, 2, 0]}

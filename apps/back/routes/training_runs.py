@@ -206,6 +206,19 @@ def independent_benchmarks():
     return {"reports": reports}
 
 
+@router.get("/benchmark/robustness")
+def robustness_benchmarks():
+    reports = []
+    for path in sorted(ARTIFACTS_DIR.glob("mwm-b-robustness-*"), reverse=True):
+        file = path / "evaluation.json"
+        if path.is_symlink() or not path.is_dir() or file.is_symlink() or not file.is_file():
+            continue
+        report = read_json(file)
+        if isinstance(report, dict) and report.get("task") in ("MWM-B-05A", "MWM-B-05B") and isinstance(report.get("scenarios"), list) and report["scenarios"]:
+            reports.append({"id": path.name, "report": report})
+    return {"reports": reports}
+
+
 @router.get("/{run_id}")
 def get_run(run_id: str):
 

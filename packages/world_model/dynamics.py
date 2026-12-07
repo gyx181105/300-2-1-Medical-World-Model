@@ -41,3 +41,58 @@ class LatentDynamics(nn.Module):
             dt = torch.log1p(torch.clamp(delta_t, min=0.0))
         inp = torch.cat([z, treatment, dt], dim=-1)
         return self.net(inp)
+
+
+class ResidualDynamics(LatentDynamics):
+    """在隐状态空间学习变化量，保持原有网络参数结构。"""
+
+    def __init__(self, latent_dim: int, action_dim: int, hidden_dim: int = 128,
+                 *, gate: str = "none", tau_days: float = 30.0):
+        import math
+        super().__init__(latent_dim, action_dim, hidden_dim)
+        if gate not in ("none", "linear", "log", "exponential"):
+            raise ValueError("unknown time gate")
+        if not math.isfinite(tau_days) or tau_days <= 0:
+            raise ValueError("tau_days must be finite and positive")
+        self.gate = gate
+        self.tau_days = float(tau_days)
+
+    def forward(self, z, treatment, delta_t):
+        if not torch.isfinite(delta_t).all() or (delta_t < 0).any():
+            raise ValueError("delta_t must be finite and nonnegative")
+        residual = super().forward(z, treatment, delta_t)
+        if self.gate == "none":
+            return z + residual
+        t = delta_t.to(dtype=z.dtype) / self.tau_days
+        if t.ndim == z.ndim - 1:
+            t = t.unsqueeze(-1)
+        if self.gate == "log":
+            t = torch.log1p(t)
+        elif self.gate == "exponential":
+            t = -torch.expm1(-t)
+        return z + t * residual
+
+
+# 显式白名单：不执行配置文件中的任意代码。
+DYNAMICS_REGISTRY = {
+    "mlp": LatentDynamics,
+    "residual": ResidualDynamics,
+    "time_gated_residual": ResidualDynamics,
+}
+
+
+def build_dynamics(latent_dim: int, action_dim: int, hidden_dim: int = 128,
+                   *, config: dict | None = None) -> nn.Module:
+    """统一构建入口；旧配置缺省时保持 V0.1 行为及权重键名。"""
+    options = dict(config or {})
+    kind = options.pop("type", "mlp")
+    if kind not in DYNAMICS_REGISTRY:
+        raise ValueError(f"unknown dynamics algorithm: {kind}")
+    if kind == "time_gated_residual":
+        options.setdefault("gate", "exponential")
+        if options["gate"] == "none":
+            raise ValueError("time-gated dynamics requires a time gate")
+    elif kind == "residual":
+        if options.get("gate", "none") != "none":
+            raise ValueError("use time_gated_residual for gated dynamics")
+    return DYNAMICS_REGISTRY[kind](latent_dim, action_dim, hidden_dim, **options)

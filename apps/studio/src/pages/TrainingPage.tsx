@@ -9,6 +9,7 @@ import {
 } from "../lib/api"
 
 import MetricCard from "../components/MetricCard"
+import ModelComparison from "../components/ModelComparison"
 import LossChart from "../components/LossChart"
 import JointTrainingMonitor from "../components/JointTrainingMonitor"
 import FeatureEvaluation from "../components/FeatureEvaluation"
@@ -253,7 +254,7 @@ export default function TrainingPage({
           {evaluationOnly ? (
 
             evaluation
-              ? <EvaluationPanels evaluation={evaluation} />
+              ? <><EvaluationPanels evaluation={evaluation} /><ModelComparison runs={runs} /></>
               : <div className="panel p-5 muted text-sm">
                   尚未生成最终评估报告
                 </div>

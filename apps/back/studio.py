@@ -11,7 +11,7 @@ PYTHONPATH=. uvicorn apps.back.studio:app \
 
 from fastapi import FastAPI
 
-from apps.back.routes import training_runs, simulation_lab
+from apps.back.routes import training_runs, simulation_lab, algorithm_jobs
 
 
 app = FastAPI(
@@ -22,6 +22,7 @@ app = FastAPI(
 
 app.include_router(training_runs.router)
 app.include_router(simulation_lab.router)
+app.include_router(algorithm_jobs.router)
 
 
 @app.get("/health")

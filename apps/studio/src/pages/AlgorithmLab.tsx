@@ -1,3 +1,4 @@
+import AlgorithmJobs from "../components/AlgorithmJobs"
 import { useState } from "react"
 import { useQuery } from "@tanstack/react-query"
 import { LineChart, Line, XAxis, YAxis, Tooltip, Legend, ResponsiveContainer, CartesianGrid } from "recharts"
@@ -31,6 +32,7 @@ export default function AlgorithmLab() {
   const data = horizons.map(h => Object.assign({horizon: h}, ...runs.map(r => ({[r.id]: r.report.test.rollout?.find(m=>m.horizon===h)?.mse}))))
   return <div className="space-y-5">
     <header><div className="text-xs text-red-500 tracking-widest">MODEL LAB / MWM-D</div><h1 className="text-2xl font-semibold">Algorithm Lab</h1><p className="text-sm muted">Dynamics research · recorded experiment results · research only</p></header>
+    <AlgorithmJobs />
     {query.isPending && <p>Loading experiments…</p>}
     {query.error && <p role="alert">{String(query.error)}</p>}
     {!query.isPending && !query.error && !all.length && <section className="panel p-5">No completed dynamics experiments. Run scripts/train_dynamics.py with --dynamics and a new output directory.</section>}

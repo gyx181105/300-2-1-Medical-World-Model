@@ -107,6 +107,25 @@ class StateEvolution:
         actual = [observed(i) for i in indices]
         points = [{"day": day, "features": dict(zip(CLINICAL_FEATURE_KEYS, row.tolist()))}
                   for day, row in zip([0] + [a["day"] for a in actual], raw)]
+        # Diagnostic branches are independent of the free-running rollout.
+        def encode_prefix(end):
+            prefix = {k: batch[k][:, :end] for k in
+                      ("features", "missing", "delta_t", "treatment", "pad_mask")}
+            prefix["lengths"] = torch.tensor([end])
+            return self.model.encode_states(prefix)[:, -1]
+
+        def decode_series(states):
+            values = self.normalizer.inverse_transform(
+                self.model.observation.reconstructor(torch.cat(states, dim=0)))
+            if not torch.isfinite(values).all():
+                raise RuntimeError("Nonfinite diagnostic prediction")
+            return [{"day": a["day"], "features": dict(zip(CLINICAL_FEATURE_KEYS, row.tolist()))}
+                    for a, row in zip(actual, values)]
+
+        one_step = decode_series([
+            self.model.predict_step(encode_prefix(i), batch["treatment"][:, i-1],
+                                    batch["delta_t"][:, i]) for i in indices])
+        reconstruction = decode_series([encode_prefix(i+1) for i in indices])
         baseline = observed(start_index)["features"]
         persistence = [{"day": a["day"], "features": baseline.copy()} for a in actual]
         metrics = {}
@@ -123,11 +142,16 @@ class StateEvolution:
             baseline_errors = [abs(initial_value - a["features"][key]) for a in actual
                                if initial_value is not None and a["features"][key] is not None]
             b = sum(baseline_errors)/len(baseline_errors) if baseline_errors else None
+            for name, series in (("one_step", one_step), ("reconstruction", reconstruction)):
+                e = [pred["features"][key] - obs["features"][key]
+                     for pred, obs in zip(series, actual) if obs["features"][key] is not None]
+                m[name + "_mae"] = sum(abs(v) for v in e)/len(e) if e else None
+                m[name + "_rmse"] = (sum(v*v for v in e)/len(e))**0.5 if e else None
             m["baseline_mae"] = b
             m["baseline_count"] = len(baseline_errors)
             m["mae_improvement"] = 1 - m["mae"]/b if b is not None and b > 0 else None
         return {"research_only": True, "data_source": "synthetic", "algorithm": self.algorithm,
                 "mode": "replay", "patient_id": patient_id, "start_index": start_index,
                 "points": points, "history": [observed(i) for i in range(n)],
-                "actual": actual, "metrics": metrics, "persistence": persistence,
-                "warning": "Recorded future actions and visit intervals are supplied for retrospective replay; future clinical observations are evaluation targets only. Day zero prediction is reconstructed."}
+                "actual": actual, "metrics": metrics, "persistence": persistence, "one_step": one_step, "reconstruction": reconstruction,
+                "warning": "Recorded future actions and visit intervals are supplied for retrospective replay; Rollout never consumes future clinical observations. One-step diagnostics use observed prefixes; reconstruction uses the target visit itself and is not a forecast. Day zero prediction is reconstructed."}

@@ -219,6 +219,39 @@ def robustness_benchmarks():
     return {"reports": reports}
 
 
+@router.get("/algorithms/dynamics")
+def dynamics_experiments():
+    """只读已完成的 MWM-D 实验，不加载权重或启动训练。"""
+    runs = []
+    for path in sorted(ARTIFACTS_DIR.glob("mwm-d-*")):
+        if path.is_symlink() or not path.is_dir():
+            continue
+        files = [path / name for name in ("config.json", "evaluation.json", "history.json", "splits.json")]
+        if any(f.is_symlink() or not f.is_file() for f in files):
+            continue
+        config, report, history, splits = [read_json(f) for f in files]
+        if not isinstance(config, dict) or not isinstance(report, dict):
+            continue
+        if config.get("model") != "MWM-D" or report.get("model") != "MWM-D":
+            continue
+        if not isinstance(report.get("test"), dict) or not isinstance(history, list):
+            continue
+        algorithm = config.get("algorithm", {"type": "mlp"})
+        if not isinstance(algorithm, dict) or report.get("algorithm", algorithm) != algorithm:
+            continue
+        # 比较协议只反映记录的配置，不证明源数据字节完全相同。
+        import hashlib
+        protocol = {k: config.get(k) for k in (
+            "data", "observation_checkpoint", "observation_epoch", "seed",
+            "feature_keys", "latent_dim", "hidden_dim", "epochs", "batch_size",
+            "lr", "patience", "rollout_steps", "treatment_alignment", "device")}
+        protocol["splits"] = splits
+        protocol_id = hashlib.sha256(json.dumps(protocol, sort_keys=True).encode()).hexdigest()
+        runs.append({"id": path.name, "algorithm": algorithm, "config": config,
+                     "report": report, "history": history, "protocol_id": protocol_id})
+    return {"runs": runs}
+
+
 @router.get("/{run_id}")
 def get_run(run_id: str):
 

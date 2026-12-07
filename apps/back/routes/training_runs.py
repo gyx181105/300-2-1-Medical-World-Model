@@ -214,7 +214,7 @@ def robustness_benchmarks():
         if path.is_symlink() or not path.is_dir() or file.is_symlink() or not file.is_file():
             continue
         report = read_json(file)
-        if isinstance(report, dict) and report.get("task") in ("MWM-B-05A", "MWM-B-05B") and isinstance(report.get("scenarios"), list) and report["scenarios"]:
+        if isinstance(report, dict) and report.get("task") in ("MWM-B-05A", "MWM-B-05B", "MWM-B-05C") and isinstance(report.get("scenarios"), list) and report["scenarios"]:
             reports.append({"id": path.name, "report": report})
     return {"reports": reports}
 

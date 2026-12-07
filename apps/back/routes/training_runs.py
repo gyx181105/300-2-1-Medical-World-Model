@@ -146,6 +146,28 @@ def list_runs():
     return {"runs": runs}
 
 
+@router.get("/calibration/reports")
+def calibration_reports():
+    """只读取独立校准实验的评估产物，不加载模型。"""
+    reports = []
+    if ARTIFACTS_DIR.exists():
+        for path in sorted(ARTIFACTS_DIR.iterdir()):
+            if path.is_symlink() or not path.is_dir():
+                continue
+            if not re.fullmatch(r"[A-Za-z0-9_-]+", path.name):
+                continue
+            file = path / "evaluation.json"
+            if file.is_symlink() or not file.is_file():
+                continue
+            if not path.name.startswith("mwm-c-"):
+                continue
+            report = read_json(file)
+            if isinstance(report, dict) and report.get("model") == "MWM-C":
+                if isinstance(report.get("overall"), dict) and isinstance(report.get("rollout"), list):
+                    reports.append({"id": path.name, "report": report})
+    return {"reports": reports}
+
+
 @router.get("/{run_id}")
 def get_run(run_id: str):
 

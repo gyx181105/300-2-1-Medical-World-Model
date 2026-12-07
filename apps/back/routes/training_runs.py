@@ -95,6 +95,8 @@ def summarize_run(path: Path) -> dict:
         else "incomplete"
     )
 
+    test = (evaluation or {}).get("test", {})
+    overall = test.get("overall", {})
     return {
         "id": path.name,
         "model": config.get("model", "Unknown"),
@@ -103,16 +105,18 @@ def summarize_run(path: Path) -> dict:
         "research_only": True,
         "epoch": latest.get("epoch", 0),
         "max_epochs": config.get("epochs"),
-        "train_loss": latest.get("train_loss"),
-        "val_loss": latest.get("val_loss"),
+        "train_loss": latest.get("train_loss", latest.get("train_nll")),
+        "val_loss": latest.get("val_loss", latest.get("val_nll")),
         "best_epoch": (
             evaluation.get("best_epoch")
             if evaluation else None
         ),
         "test_mse": (
-            evaluation.get("test", {}).get("mse")
+            test.get("mse", overall.get("mse", evaluation.get("point_mse")))
             if evaluation else None
         ),
+        "test_nll": overall.get("nll"),
+        "patient_picp90": (evaluation or {}).get("overall", {}).get("90", {}).get("after", {}).get("patient_picp"),
         "improvement": (
             evaluation.get("test", {}).get(
                 "improvement"
@@ -141,7 +145,8 @@ def list_runs():
         if not (path / "config.json").is_file():
             continue
 
-        runs.append(summarize_run(path))
+        summary = summarize_run(path)
+        runs.append(summary)
 
     return {"runs": runs}
 

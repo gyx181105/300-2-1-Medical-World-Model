@@ -35,6 +35,8 @@ from packages.data.msp_dataset import (
     create_msp_loaders,
 )
 
+from packages.world_model.dynamics_model import DynamicsModel
+
 from packages.world_model.observation import (
     ObservationModel,
 )
@@ -112,8 +114,9 @@ def train_epoch(
             set_to_none=True
         )
 
+        # 与 MWM-D 一致：当前状态仅接收此前访视的治疗。
         output = model(
-            batch,
+            DynamicsModel.align_history(batch),
             mask_ratio=mask_ratio,
         )
 
@@ -215,8 +218,9 @@ def evaluate(
             device,
         )
 
+        # 与 MWM-D 一致：当前状态仅接收此前访视的治疗。
         output = model(
-            batch,
+            DynamicsModel.align_history(batch),
             mask_ratio=mask_ratio,
             generator=generator,
         )
@@ -517,7 +521,8 @@ def main():
 
     config = {
         "model": "MWM-O",
-        "version": "0.2.0",
+        "version": "0.2.1",
+        "treatment_alignment": "previous_visit",
         "encoder_config": model.encoder_config,
         "decoder_config": model.decoder_config,
         "research_only": True,

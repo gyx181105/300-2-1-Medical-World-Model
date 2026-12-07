@@ -23,6 +23,10 @@ PROCESSES = {}
 
 
 class JobConfig(BaseModel):
+    stage: Literal["observation", "dynamics"] = "dynamics"
+    encoder: Literal["gru", "mlp", "lstm"] = "gru"
+    decoder: Literal["mlp", "linear"] = "mlp"
+    mask_ratio: float = Field(0.2, gt=0, lt=1)
     algorithm: Literal["mlp", "residual", "time_gated_residual", "neural_ode"] = "mlp"
     gate: Literal["linear", "log", "exponential"] = "exponential"
     tau_days: float = Field(30, gt=0, le=3650)
@@ -49,7 +53,7 @@ def source(name):
 
 
 def record_path(job_id):
-    if not re.fullmatch(r"mwm-d-job-[0-9a-f]{32}", job_id):
+    if not re.fullmatch(r"mwm-[od]-job-[0-9a-f]{32}", job_id):
         raise HTTPException(404, "Job not found")
     return ROOT / (job_id + ".json")
 
@@ -88,6 +92,12 @@ def verify_result(job):
         config = json.loads((out / "config.json").read_text())
         report = json.loads((out / "evaluation.json").read_text())
         c = job["config"]
+        if c.get("stage") == "observation":
+            return (config.get("model") == report.get("model") == "MWM-O"
+                    and config.get("encoder_config") == {"type": c["encoder"]}
+                    and config.get("decoder_config") == {"type": c["decoder"]}
+                    and all(config.get(k) == c[k] for k in ("epochs", "batch_size", "lr", "patience", "mask_ratio"))
+                    and (out / "best.pt").is_file())
         expected = {"type": c["algorithm"]}
         if c["algorithm"] == "time_gated_residual":
             expected.update(gate=c["gate"], tau_days=c["tau_days"])
@@ -128,23 +138,25 @@ def load(job_id):
 @router.get("/registry")
 def registry():
     return {"algorithms": ["mlp", "residual", "time_gated_residual", "neural_ode"],
-            "gates": ["linear", "log", "exponential"]}
+            "gates": ["linear", "log", "exponential"],
+            "encoders": ["gru", "mlp", "lstm"], "decoders": ["mlp", "linear"]}
 
 
 @router.get("")
 def jobs():
     with LOCK:
-        return {"jobs": [load(p.stem) for p in sorted(ROOT.glob("mwm-d-job-*.json"), reverse=True)]}
+        return {"jobs": [load(p.stem) for p in sorted(ROOT.glob("mwm-[od]-job-*.json"), reverse=True)]}
 
 
 @router.post("")
 def create(config: JobConfig):
     source(config.data)
-    observation = source(config.observation)
-    if not (observation / "best.pt").is_file():
-        raise HTTPException(400, "Observation checkpoint missing")
+    if config.stage == "dynamics":
+        observation = source(config.observation)
+        if not (observation / "best.pt").is_file():
+            raise HTTPException(400, "Observation checkpoint missing")
     with LOCK:
-        job = {"id": "mwm-d-job-" + uuid.uuid4().hex, "status": "created",
+        job = {"id": ("mwm-o-job-" if config.stage == "observation" else "mwm-d-job-") + uuid.uuid4().hex, "status": "created",
                "config": config.model_dump()}
         save(job)
         return job
@@ -159,15 +171,24 @@ def start(job_id: str):
         if any(j["status"] in ("running", "stopping", "unknown") for j in jobs()["jobs"]):
             raise HTTPException(409, "Another job is active or requires manual recovery")
         c = JobConfig(**job["config"])
-        data, obs = source(c.data), source(c.observation)
+        data = source(c.data)
         out = ARTIFACTS_DIR / job_id
         if out.exists():
             raise HTTPException(409, "Output already exists")
-        cmd = [sys.executable, "-u", str(PROJECT_ROOT / "scripts/train_dynamics.py"),
-               "--data", str(data), "--observation", str(obs), "--out", str(out)]
-        for key, value in c.model_dump(exclude={"data", "observation"}).items():
+        script = "train_observation.py" if c.stage == "observation" else "train_dynamics.py"
+        cmd = [sys.executable, "-u", str(PROJECT_ROOT / "scripts" / script),
+               "--data", str(data), "--out", str(out)]
+        common = {"epochs", "batch_size", "lr", "patience", "device"}
+        if c.stage == "observation":
+            keys = common | {"encoder", "decoder", "mask_ratio"}
+        else:
+            obs = source(c.observation)
+            cmd.extend(["--observation", str(obs)])
+            job["source_sha256"] = fingerprint(obs / "best.pt")
+            keys = common | {"algorithm", "gate", "tau_days", "step_days",
+                             "time_weight", "clinical_weight", "rollout_steps"}
+        for key, value in c.model_dump(include=keys).items():
             cmd.extend(["--" + ("dynamics" if key == "algorithm" else key.replace("_", "-")), str(value)])
-        job["source_sha256"] = fingerprint(obs / "best.pt")
         env = dict(os.environ, PYTHONPATH=str(PROJECT_ROOT))
         job["status"] = "running"
         save(job)

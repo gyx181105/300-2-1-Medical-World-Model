@@ -452,6 +452,9 @@ def main():
         ],
     )
 
+    parser.add_argument("--encoder", choices=["gru", "mlp", "lstm"], default="gru")
+    parser.add_argument("--decoder", choices=["mlp", "linear"], default="mlp")
+
     args = parser.parse_args()
 
     if args.epochs < 1:
@@ -496,6 +499,8 @@ def main():
     model = ObservationModel(
         hidden_dim=128,
         latent_dim=128,
+        encoder_config={"type": args.encoder},
+        decoder_config={"type": args.decoder},
     ).to(device)
 
     optimizer = torch.optim.AdamW(
@@ -512,7 +517,9 @@ def main():
 
     config = {
         "model": "MWM-O",
-        "version": "0.1.0",
+        "version": "0.2.0",
+        "encoder_config": model.encoder_config,
+        "decoder_config": model.decoder_config,
         "research_only": True,
         "data": str(args.data),
         "hidden_dim": 128,

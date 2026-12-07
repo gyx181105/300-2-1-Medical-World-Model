@@ -169,14 +169,19 @@ def main():
         choices=["auto", "cpu", "mps", "cuda"],
     )
 
-    parser.add_argument("--dynamics", choices=["mlp", "residual", "time_gated_residual"], default="mlp")
+    parser.add_argument("--dynamics", choices=["mlp", "residual", "time_gated_residual", "neural_ode"], default="mlp")
     parser.add_argument("--gate", choices=["linear", "log", "exponential"], default="exponential")
     parser.add_argument("--tau-days", type=float, default=30.0)
     parser.add_argument('--time-weight', type=float, default=0.0)
+    parser.add_argument('--step-days', type=float, default=30.0)
     args = parser.parse_args()
     if not math.isfinite(args.time_weight) or args.time_weight < 0:
         parser.error('time-weight must be finite and nonnegative')
     algorithm = {"type": args.dynamics}
+    if args.dynamics == "neural_ode":
+        if not math.isfinite(args.step_days) or args.step_days <= 0:
+            parser.error("step-days must be finite and positive")
+        algorithm["step_days"] = args.step_days
     if args.dynamics == "time_gated_residual":
         if not math.isfinite(args.tau_days) or args.tau_days <= 0:
             parser.error("tau-days must be finite and positive")
@@ -306,7 +311,7 @@ def main():
 
     config = {
         "model": "MWM-D",
-        "version": "0.1.0" if args.dynamics == "mlp" else "0.2.0",
+        "version": "0.3.0" if args.dynamics == "neural_ode" else ("0.1.0" if args.dynamics == "mlp" else "0.2.0"),
         "algorithm": algorithm,
         "time_weight": args.time_weight,
         "research_only": True,

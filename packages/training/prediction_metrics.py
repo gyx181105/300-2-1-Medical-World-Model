@@ -250,57 +250,128 @@ def evaluate_prediction(
             "没有有效临床评估样本"
         )
 
-    # 单步预测的逐特征评估。
-    stat = stats[1] # 统计
+    # ==========================================
+    # 多步预测 × 临床指标评估矩阵
+    # ==========================================
+    # 保留所有预测步长的逐指标统计结果，
+    # 用于 Benchmark Center 临床预测热力图。
+    #
+    # 数据结构：
+    # per_horizon_feature
+    #   ├── "1"
+    #   │    ├── afp
+    #   │    ├── alt
+    #   │    └── ...
+    #   ├── "2"
+    #   └── "5"
 
-    per_feature = {} # 逐特征评估
+    per_horizon_feature = {}
 
-    for index, key in enumerate(
-        CLINICAL_FEATURE_KEYS # 临床指标关键字
-    ):
+    for horizon, stat in stats.items():
 
-        count = int(
-            stat["count"][index].item()
-        ) # 计数
+        feature_metrics = {}
 
-        per_feature[key] = {
-            "count": count, # 计数
+        for index, key in enumerate(
+            CLINICAL_FEATURE_KEYS
+        ):
 
-            "normalized_rmse": (
-                math.sqrt(
-                    stat["squared"][index].item()
-                    / count
-                )
-                if count else None
-            ), # 标准化均方根误差                           
+            count = int(
+                stat["count"][index].item()
+            )
 
-            "baseline_rmse": (
-                math.sqrt(
-                    stat["baseline"][index].item()
-                    / count
-                )
-                if count else None
-            ), # 基线均方根误差
-
-            "mae": (
-                stat["absolute_raw"][index].item()
+            # 无有效观测时返回 None，
+            # 避免将缺失数据错误显示为零误差。
+            mse = (
+                stat["squared"][index].item()
                 / count
                 if count else None
-            ), # 平均绝对误差
+            )
 
-            "rmse": (
-                math.sqrt(
-                    stat["squared_raw"][index].item()
-                    / count
-                )
+            baseline_mse = (
+                stat["baseline"][index].item()
+                / count
                 if count else None
-            ),
-        } # 逐特征评估
+            )
+
+            normalized_rmse = (
+                math.sqrt(mse)
+                if mse is not None
+                else None
+            )
+
+            baseline_rmse = (
+                math.sqrt(baseline_mse)
+                if baseline_mse is not None
+                else None
+            )
+
+            # 相对于持久性基线的 MSE 改善率。
+            # 正值表示模型优于基线，
+            # 负值表示模型弱于基线。
+            improvement = (
+                1.0 - mse / baseline_mse
+                if (
+                    mse is not None
+                    and baseline_mse is not None
+                    and baseline_mse > 0
+                )
+                else None
+            )
+
+            feature_metrics[key] = {
+
+                # 有效预测目标数量
+                "count": count,
+
+                # 标准化空间误差
+                "normalized_mse": mse,
+
+                "normalized_rmse": normalized_rmse,
+
+                # 持久性基线误差
+                "baseline_mse": baseline_mse,
+
+                "baseline_rmse": baseline_rmse,
+
+                # 相对基线改善率
+                "improvement": improvement,
+
+                # 原始临床单位 MAE
+                "mae": (
+                    stat["absolute_raw"][index].item()
+                    / count
+                    if count else None
+                ),
+
+                # 原始临床单位 RMSE
+                "rmse": (
+                    math.sqrt(
+                        stat["squared_raw"][index].item()
+                        / count
+                    )
+                    if count else None
+                ),
+            }
+
+        per_horizon_feature[str(horizon)] = (
+            feature_metrics
+        )
+
+    # 保留原有 T+1 接口，
+    # 确保 Evaluation Center 等旧页面兼容。
+    per_feature = per_horizon_feature["1"]
 
     return {
-        **rollout[0], # 滚动
-        "metric_space": "clinical_normalized", # 指标空间
-        "baseline_type": "last_observed", # 基线类型
-        "rollout": rollout, # 滚动
-        "per_feature": per_feature, # 逐特征评估
-    } # 评估预测
+        **rollout[0],
+
+        "metric_space": "clinical_normalized",
+
+        "baseline_type": "last_observed",
+
+        "rollout": rollout,
+
+        "per_feature": per_feature,
+
+        # 新增完整的多步临床指标矩阵。
+        "per_horizon_feature": per_horizon_feature,
+    }

@@ -73,9 +73,56 @@ class ResidualDynamics(LatentDynamics):
         return z + t * residual
 
 
+class NeuralODEDynamics(nn.Module):
+    """Autonomous controlled ODE, with action held fixed over each interval.
+
+    The vector field uses units of latent change per 30 days.
+    RK4 uses a bounded maximum step size; no external solver dependency.
+    """
+
+    def __init__(self, latent_dim, action_dim, hidden_dim=128, *, step_days=30.0):
+        import math
+        super().__init__()
+        if not math.isfinite(step_days) or step_days <= 0:
+            raise ValueError("step_days must be finite and positive")
+        self.step_days = float(step_days)
+        self.net = nn.Sequential(
+            nn.Linear(latent_dim + action_dim, hidden_dim), nn.SiLU(),
+            nn.Linear(hidden_dim, hidden_dim), nn.SiLU(),
+            nn.Linear(hidden_dim, latent_dim),
+        )
+
+    def forward(self, z, treatment, delta_t):
+        if delta_t.shape == z.shape[:-1] + (1,):
+            delta_t = delta_t.squeeze(-1)
+        if delta_t.shape != z.shape[:-1]:
+            raise ValueError("delta_t shape mismatch")
+        if not torch.isfinite(delta_t).all() or (delta_t < 0).any():
+            raise ValueError("delta_t must be finite and nonnegative")
+        # Each sample has its own integration interval and step count.
+        counts = torch.ceil(delta_t / self.step_days).clamp_min(1)
+        steps = int(counts.max().item()) if counts.numel() else 0
+        if steps > 512:
+            raise ValueError("RK4 interval exceeds 512 steps")
+        h = (delta_t / counts / 30.0).to(z.dtype).unsqueeze(-1)
+
+        def field(state):
+            return self.net(torch.cat((state, treatment), dim=-1))
+
+        for i in range(steps):
+            dt = torch.where((counts > i).unsqueeze(-1), h, 0.0)
+            k1 = field(z)
+            k2 = field(z + dt * k1 / 2)
+            k3 = field(z + dt * k2 / 2)
+            k4 = field(z + dt * k3)
+            z = z + dt * (k1 + 2*k2 + 2*k3 + k4) / 6
+        return z
+
+
 # 显式白名单：不执行配置文件中的任意代码。
 DYNAMICS_REGISTRY = {
     "mlp": LatentDynamics,
+    "neural_ode": NeuralODEDynamics,
     "residual": ResidualDynamics,
     "time_gated_residual": ResidualDynamics,
 }

@@ -97,6 +97,8 @@ class DynamicsModel(nn.Module):
             treatment_dim=TREATMENT_DIM,
             hidden_dim=config["hidden_dim"],
             latent_dim=config["latent_dim"],
+            encoder_config=config.get("encoder_config"),
+            decoder_config=config.get("decoder_config"),
         )
 
         observation.load_state_dict(

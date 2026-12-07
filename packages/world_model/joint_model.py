@@ -216,6 +216,7 @@ class JointWorldModel(ResidualPredictionModel):
             rollout_steps=dynamics_config[
                 "rollout_steps"
             ],
+            dynamics_config=dynamics_config.get("algorithm"),
         )
 
         options = {

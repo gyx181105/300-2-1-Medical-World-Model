@@ -11,7 +11,7 @@ export default function UncertaintyEvaluation({evaluation}:{evaluation:Evaluatio
   const report = evaluation.test as unknown as Report
   const rows = report.rollout ?? []
   const overall = report.overall
-  const data = rows.map(r=>({step:r.horizon,coverage:100*(r.intervals?.["90"]?.picp ?? 0),width:r.intervals?.["90"]?.mpiw}))
+  const data = rows.map(r=>({step:r.horizon,coverage:r.intervals?.["90"]?.picp == null ? null : 100*r.intervals["90"].picp,width:r.intervals?.["90"]?.mpiw}))
   const features = Object.keys(rows[0]?.per_feature ?? {})
   return <section className="panel p-5 space-y-5">
     <h2 className="text-sm font-semibold">Uncertainty Evaluation · MWM-U</h2>

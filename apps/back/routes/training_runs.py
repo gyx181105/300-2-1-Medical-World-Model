@@ -190,6 +190,22 @@ def probability_benchmarks():
     return {"reports": reports}
 
 
+@router.get("/benchmark/independent")
+def independent_benchmarks():
+    """Discover completed B-04 reports; no model loading."""
+    reports = []
+    for path in sorted(ARTIFACTS_DIR.glob("mwm-b-*"), reverse=True):
+        if path.is_symlink() or not path.is_dir():
+            continue
+        file = path / "evaluation.json"
+        if file.is_symlink() or not file.is_file():
+            continue
+        report = read_json(file)
+        if isinstance(report, dict) and report.get("task") == "MWM-B-04" and isinstance(report.get("models"), dict) and report["models"]:
+            reports.append({"id": path.name, "report": report})
+    return {"reports": reports}
+
+
 @router.get("/{run_id}")
 def get_run(run_id: str):
 

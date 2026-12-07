@@ -329,6 +329,9 @@ def main():
             checkpoint_path
         ),
         "observation_epoch": checkpoint["epoch"],
+        "observation_hidden_dim": model.observation.hidden_dim,
+        "encoder_config": model.observation.encoder_config,
+        "decoder_config": model.observation.decoder_config,
         "encoder_frozen": True,
         "treatment_alignment": "previous_visit",
         "latent_dim": model.latent_dim,

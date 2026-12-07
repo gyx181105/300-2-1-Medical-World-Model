@@ -8,6 +8,35 @@ type Feature = { normalized_rmse: number; mae: number }
 const colors = ["#dc2626","#2563eb","#0d9488","#9333ea","#d97706"]
 const fmt = (n: number | null | undefined) => typeof n === "number" && Number.isFinite(n) ? n.toFixed(6) : "—"
 
+type ProbabilityMetric = { horizon?: number; count: number; mse: number; nll: number; crps: number; intervals: Record<string,{picp:number;mpiw:number;ace:number}> }
+type ProbabilityReport = { models: Record<string,{overall:ProbabilityMetric;rollout:ProbabilityMetric[]}>; point_prediction_unchanged:boolean; fit_patients?:number; test_patients?:number }
+function ProbabilityBenchmark() {
+  const query = useQuery({queryKey:["probability-benchmark"],queryFn:async()=>{
+    const response=await fetch("/api/v1/training/runs/benchmark/probability",{cache:"no-store"})
+    if(!response.ok) throw new Error("Benchmark API "+response.status)
+    return (await response.json() as {reports:{id:string;report:ProbabilityReport}[]}).reports
+  },refetchInterval:10000})
+  const [id,setId]=useState("")
+  const [metric,setMetric]=useState<"nll"|"crps">("crps")
+  const selected=query.data?.find(r=>r.id===id)??query.data?.[0]
+  const models=Object.entries(selected?.report.models??{})
+  const horizons=[...new Set(models.flatMap(([,m])=>m.rollout.map(v=>v.horizon)))].sort((a,b)=>(a??0)-(b??0))
+  const data=horizons.map(h=>Object.assign({horizon:h},...models.map(([name,m])=>({[name]:m.rollout.find(v=>v.horizon===h)?.[metric]}))))
+  return <section className="panel p-4 space-y-4">
+    <h2 className="text-lg font-semibold">Probability Benchmark · B-03</h2>
+    <p className="text-xs muted">Previously inspected independent synthetic test cohort · window-level metrics · normalized space · research only</p>
+    {query.isPending&&<p>Loading reports…</p>}
+    {query.error&&<p role="alert">{String(query.error)}</p>}
+    {!query.isPending&&!query.error&&!selected&&<p className="text-sm muted">No B-03 report. Run scripts/benchmark_probability.py first.</p>}
+    {selected&&<>
+      <div className="flex flex-wrap gap-3"><select className="control" value={selected.id} onChange={e=>setId(e.target.value)}>{query.data?.map(r=><option key={r.id}>{r.id}</option>)}</select><select className="control" value={metric} onChange={e=>setMetric(e.target.value as typeof metric)}><option value="crps">CRPS</option><option value="nll">NLL</option></select></div>
+      <p className="text-xs muted">Fit patients: {selected.report.fit_patients??"—"} · Test patients: {selected.report.test_patients??"—"} · Point prediction check: {selected.report.point_prediction_unchanged?"Passed":"Not verified"}</p>
+      <div className="overflow-x-auto"><table className="w-full text-xs text-left"><thead><tr>{["Model","MSE","NLL ↓","CRPS ↓","PICP90","MPIW90","ACE90"].map(v=><th key={v} className="p-3">{v}</th>)}</tr></thead><tbody>{models.map(([name,m])=><tr key={name} className="border-t border-border"><td className="p-3">{name}</td><td>{fmt(m.overall.mse)}</td><td>{fmt(m.overall.nll)}</td><td>{fmt(m.overall.crps)}</td><td>{m.overall.intervals?.["90"]?.picp==null?"—":(100*m.overall.intervals["90"].picp).toFixed(2)+"%"}</td><td>{fmt(m.overall.intervals?.["90"]?.mpiw)}</td><td>{fmt(m.overall.intervals?.["90"]?.ace)}</td></tr>)}</tbody></table></div>
+      <ResponsiveContainer width="100%" height={300}><LineChart data={data}><CartesianGrid vertical={false} stroke="var(--border)"/><XAxis dataKey="horizon"/><YAxis domain={["auto","auto"]}/><Tooltip/><Legend/>{models.map(([name],i)=><Line key={name} dataKey={name} stroke={colors[i%colors.length]} strokeWidth={2}/>)}</LineChart></ResponsiveContainer>
+    </>}
+  </section>
+}
+
 export default function BenchmarkPage() {
   const runs = useQuery({queryKey:["benchmark-runs"],queryFn:fetchRuns,refetchInterval:10000})
   const available = (runs.data ?? []).filter(r=>r.model==="MWM-P" && r.status==="completed")
@@ -27,6 +56,7 @@ export default function BenchmarkPage() {
   const features = [...new Set(models.flatMap(m=>Object.keys(m.features)))]
   return <div className="space-y-5">
     <header><h1 className="text-2xl font-semibold tracking-tight">Benchmark Center</h1><p className="text-xs text-muted-foreground mt-1">MWM-P · Experiment comparison · Research only</p></header>
+    <ProbabilityBenchmark/>
     <section className="panel p-4 space-y-3"><h2 className="text-sm font-semibold">Experiments · Select up to 5</h2>
     {runs.isPending&&<p>Loading experiments…</p>}{runs.error&&<p role="alert">{String(runs.error)}</p>}
     {!runs.isPending&&!available.length&&<p className="text-sm text-muted-foreground">No completed MWM-P experiments found.</p>}

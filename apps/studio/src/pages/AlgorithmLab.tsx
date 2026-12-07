@@ -5,9 +5,9 @@ import { LineChart, Line, XAxis, YAxis, Tooltip, Legend, ResponsiveContainer, Ca
 
 type Metric = { horizon: number; mse: number; baseline_mse: number }
 type Run = {
-  id: string; protocol_id: string
+  id: string; protocol_id: string; control_id: string; config_id: string; controls: Record<string, unknown>
   algorithm: { type: string; gate?: string; tau_days?: number }
-  config: { parameters?: number; seed?: number; observation_checkpoint?: string }
+  config: { parameters?: number; seed?: number; observation_checkpoint?: string; data?: string; epochs?: number; batch_size?: number; lr?: number; patience?: number; rollout_steps?: number; device?: string }
   history: { epoch: number; train_loss: number; val_loss: number }[]
   report: { best_epoch?: number; test: { mse?: number; rollout?: Metric[]; per_feature?: Record<string, { normalized_rmse?: number; mae?: number }> }
     time_consistency?: { origins: number; zero_time_mse: number; scenarios: { days: number; mse: number }[] } }
@@ -22,11 +22,18 @@ export default function AlgorithmLab() {
     return (await res.json() as {runs: Run[]}).runs
   }, refetchInterval: 10000})
   const [protocol, setProtocol] = useState("")
+  const [algorithm, setAlgorithm] = useState("all")
+  const [strict, setStrict] = useState(false)
+  const [control, setControl] = useState("")
   const [id, setId] = useState("")
   const all = query.data ?? []
   const groups = [...new Set(all.map(r => r.protocol_id))]
   const active = groups.includes(protocol) ? protocol : groups[0]
-  const runs = all.filter(r => r.protocol_id === active)
+  const family = all.filter(r => r.protocol_id === active)
+  const controls = [...new Set(family.map(r => r.control_id))]
+  const activeControl = controls.includes(control) ? control : controls[0]
+  const runs = family.filter(r => (!strict || r.control_id === activeControl) && (algorithm === "all" || r.algorithm.type === algorithm))
+  const varying = Object.keys(family[0]?.controls ?? {}).filter(k => new Set(runs.map(r => JSON.stringify(r.controls[k]))).size > 1)
   const selected = runs.find(r => r.id === id) ?? runs[0]
   const horizons = [...new Set(runs.flatMap(r => (r.report.test.rollout ?? []).map(m => m.horizon)))].sort((a,b)=>a-b)
   const data = horizons.map(h => Object.assign({horizon: h}, ...runs.map(r => ({[r.id]: r.report.test.rollout?.find(m=>m.horizon===h)?.mse}))))
@@ -36,18 +43,21 @@ export default function AlgorithmLab() {
     {query.isPending && <p>Loading experiments…</p>}
     {query.error && <p role="alert">{String(query.error)}</p>}
     {!query.isPending && !query.error && !all.length && <section className="panel p-5">No completed dynamics experiments. Run scripts/train_dynamics.py with --dynamics and a new output directory.</section>}
-    {selected && <>
+    {family.length > 0 && <>
       <section className="panel p-4 space-y-3">
-        <div className="flex flex-wrap items-center gap-3"><h2 className="font-semibold">Experiment protocol</h2><select aria-label="Protocol" className="control" value={active} onChange={e=>setProtocol(e.target.value)}>{groups.map(g=><option key={g} value={g}>{g.slice(0,12)} · {all.filter(r=>r.protocol_id===g).length} runs</option>)}</select></div>
-        <p className="text-xs muted">Grouped by recorded data path, patient splits, source encoder and training settings. Matching configuration is not a verified data or checkpoint fingerprint.</p>
-        <div className="overflow-x-auto"><table className="w-full text-xs text-left"><thead><tr>{["Run","Algorithm","Gate / τ days","Parameters","Best epoch","Latent MSE ↓","Zero-time ↓","TC30 ↓","TC90 ↓","TC180 ↓"].map(v=><th key={v} className="p-3 whitespace-nowrap">{v}</th>)}</tr></thead><tbody>{runs.map(r=><tr key={r.id} className="border-t border-border"><td className="p-3"><button className="underline" onClick={()=>setId(r.id)}>{r.id}</button></td><td>{r.algorithm.type}</td><td>{r.algorithm.gate??"—"} / {r.algorithm.tau_days??"—"}</td><td>{r.config.parameters??"—"}</td><td>{r.report.best_epoch??"—"}</td><td>{fmt(r.report.test.mse)}</td><td>{fmt(r.report.time_consistency?.zero_time_mse)}</td>{[30,90,180].map(d=><td key={d}>{fmt(r.report.time_consistency?.scenarios.find(s=>s.days===d)?.mse)}</td>)}</tr>)}</tbody></table></div>
+        <div className="flex flex-wrap items-center gap-3"><h2 className="font-semibold">Experiment protocol</h2><select aria-label="Protocol" className="control" value={active} onChange={e=>setProtocol(e.target.value)}>{groups.map(g=><option key={g} value={g}>{all.find(r=>r.protocol_id===g)?.config.data?.split("/").pop() ?? "Dataset"} · {all.filter(r=>r.protocol_id===g).length} runs · {g.slice(0,8)}</option>)}</select></div>
+        <p className="text-xs muted">Research groups share recorded dataset, patient splits and observation model. Training settings may differ. Strict mode matches recorded controls, not verified file contents.</p>
+        <div className="flex flex-wrap gap-3 items-center"><select aria-label="Algorithm filter" className="control" value={algorithm} onChange={e=>setAlgorithm(e.target.value)}>{["all","mlp","residual","time_gated_residual"].map(a=><option key={a} value={a}>{a==="all"?"All algorithms":a}</option>)}</select><label className="text-xs"><input type="checkbox" checked={strict} onChange={e=>setStrict(e.target.checked)}/> Strict algorithm comparison</label>{strict&&<select aria-label="Matched training settings" className="control" value={activeControl} onChange={e=>setControl(e.target.value)}>{controls.map(k=>{const r=family.find(x=>x.control_id===k);return <option key={k} value={k}>{r?.config.epochs??"—"} epochs · LR {r?.config.lr??"—"} · {k.slice(0,8)}</option>})}</select>}</div>
+        <p className="text-xs muted">{runs.length} runs · {varying.length ? "Different training controls: "+varying.join(", ") : "No recorded control differences"}{!runs.length?" · No matching runs":""}</p>
+        <div className="overflow-x-auto"><table className="w-full text-xs text-left"><thead><tr>{["Run","Algorithm","Gate / τ days","Parameters","Epochs (actual/max)","LR","Batch","Patience","Rollout","Seed","Device","Best epoch","Latent MSE ↓","Zero-time ↓","TC30 ↓","TC90 ↓","TC180 ↓"].map(v=><th key={v} className="p-3 whitespace-nowrap">{v}</th>)}</tr></thead><tbody>{runs.map(r=><tr key={r.id} className="border-t border-border"><td className="p-3"><button className="underline" onClick={()=>setId(r.id)}>{r.id}</button></td><td>{r.algorithm.type}</td><td>{r.algorithm.gate??"—"} / {r.algorithm.tau_days??"—"}</td><td>{r.config.parameters??"—"}</td><td>{r.history[r.history.length-1]?.epoch??"—"} / {r.config.epochs??"—"}</td><td>{r.config.lr??"—"}</td><td>{r.config.batch_size??"—"}</td><td>{r.config.patience??"—"}</td><td>{r.config.rollout_steps??"—"}</td><td>{r.config.seed??"—"}</td><td>{r.config.device??"—"}</td><td>{r.report.best_epoch??"—"}</td><td>{fmt(r.report.test.mse)}</td><td>{fmt(r.report.time_consistency?.zero_time_mse)}</td>{[30,90,180].map(d=><td key={d}>{fmt(r.report.time_consistency?.scenarios.find(s=>s.days===d)?.mse)}</td>)}</tr>)}</tbody></table></div>
       </section>
-      <section className="panel p-4 space-y-3"><h2 className="font-semibold">Multi-step latent MSE</h2><p className="text-xs muted">Visit-step horizons, not elapsed days.</p><ResponsiveContainer width="100%" height={280}><LineChart data={data}><CartesianGrid vertical={false} stroke="var(--border)"/><XAxis dataKey="horizon"/><YAxis/><Tooltip/><Legend/>{runs.map((r,i)=><Line key={r.id} dataKey={r.id} stroke={colors[i%colors.length]} dot={false}/>)}</LineChart></ResponsiveContainer></section>
+      {selected && <><section className="panel p-4 space-y-3"><h2 className="font-semibold">Multi-step latent MSE</h2><p className="text-xs muted">Visit-step horizons, not elapsed days.</p><ResponsiveContainer width="100%" height={280}><LineChart data={data}><CartesianGrid vertical={false} stroke="var(--border)"/><XAxis dataKey="horizon"/><YAxis/><Tooltip/><Legend/>{runs.map((r,i)=><Line key={r.id} dataKey={r.id} stroke={colors[i%colors.length]} dot={false}/>)}</LineChart></ResponsiveContainer></section>
       <section className="panel p-4 space-y-3"><div className="flex flex-wrap gap-3 items-center"><h2 className="font-semibold">Run detail</h2><select aria-label="Run" className="control" value={selected.id} onChange={e=>setId(e.target.value)}>{runs.map(r=><option key={r.id}>{r.id}</option>)}</select></div>
       <p className="text-xs muted">Time consistency origins: {selected.report.time_consistency?.origins??"—"} · fixed action, no new observations</p>
       <ResponsiveContainer width="100%" height={250}><LineChart data={selected.history}><XAxis dataKey="epoch"/><YAxis/><Tooltip/><Legend/><Line dataKey="train_loss" stroke="#64748b" dot={false}/><Line dataKey="val_loss" stroke="#dc2626" dot={false}/></LineChart></ResponsiveContainer>
       <div className="overflow-x-auto"><table className="w-full text-xs text-left"><thead><tr><th className="p-2">Clinical feature</th><th>Normalized RMSE</th><th>Raw MAE</th></tr></thead><tbody>{Object.entries(selected.report.test.per_feature??{}).map(([k,v])=><tr key={k} className="border-t border-border"><td className="p-2">{k}</td><td>{fmt(v.normalized_rmse)}</td><td>{fmt(v.mae)}</td></tr>)}</tbody></table></div>
-      <details><summary className="text-sm cursor-pointer">Recorded configuration</summary><pre className="overflow-auto text-xs p-3">{JSON.stringify(selected.config,null,2)}</pre></details></section>
+      <details><summary className="text-sm cursor-pointer">Recorded configuration</summary><pre className="overflow-auto text-xs p-3">{JSON.stringify({protocol_id:selected.protocol_id,control_id:selected.control_id,config_id:selected.config_id,config:selected.config},null,2)}</pre></details></section>
+    </>}
     </>}
   </div>
 }

@@ -12,6 +12,7 @@ MWM Studio 训练实验接口。
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -219,6 +220,34 @@ def robustness_benchmarks():
     return {"reports": reports}
 
 
+def experiment_fingerprints(config, splits, algorithm):
+    """研究分组与严格对照分组分离；不读取权重或验证文件内容。"""
+    def digest(value):
+        return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
+
+    def canonical_path(value):
+        if not value:
+            return None
+        path = Path(value)
+        return str((PROJECT_ROOT / path).resolve())
+
+    protocol = {k: config.get(k) for k in (
+        "observation_epoch", "feature_keys", "latent_dim", "treatment_alignment",
+        "encoder_frozen")}
+    for key in ("data", "observation_checkpoint"):
+        protocol[key] = canonical_path(config.get(key))
+    protocol["splits"] = splits
+    controls = {k: config.get(k) for k in (
+        "seed", "hidden_dim", "epochs", "batch_size", "lr", "patience",
+        "rollout_steps", "device")}
+    return {
+        "protocol_id": digest(protocol),
+        "control_id": digest({"protocol": protocol, "controls": controls}),
+        "config_id": digest({"config": config, "splits": splits, "algorithm": algorithm}),
+        "controls": controls,
+    }
+
+
 @router.get("/algorithms/dynamics")
 def dynamics_experiments():
     """只读已完成的 MWM-D 实验，不加载权重或启动训练。"""
@@ -239,16 +268,9 @@ def dynamics_experiments():
         algorithm = config.get("algorithm", {"type": "mlp"})
         if not isinstance(algorithm, dict) or report.get("algorithm", algorithm) != algorithm:
             continue
-        # 比较协议只反映记录的配置，不证明源数据字节完全相同。
-        import hashlib
-        protocol = {k: config.get(k) for k in (
-            "data", "observation_checkpoint", "observation_epoch", "seed",
-            "feature_keys", "latent_dim", "hidden_dim", "epochs", "batch_size",
-            "lr", "patience", "rollout_steps", "treatment_alignment", "device")}
-        protocol["splits"] = splits
-        protocol_id = hashlib.sha256(json.dumps(protocol, sort_keys=True).encode()).hexdigest()
+        fingerprints = experiment_fingerprints(config, splits, algorithm)
         runs.append({"id": path.name, "algorithm": algorithm, "config": config,
-                     "report": report, "history": history, "protocol_id": protocol_id})
+                     "report": report, "history": history, **fingerprints})
     return {"runs": runs}
 
 

@@ -37,7 +37,51 @@ function ProbabilityBenchmark() {
   </section>
 }
 
+type PointMetric = { mse:number; rmse:number; baseline_mse:number; baseline_rmse:number; improvement:number|null; count:number }
+type IndependentReport = {
+  test_patients:number; max_horizon:number; shared_evaluation_protocol?:boolean; j_u_point_weights_equal?:boolean;
+  previously_inspected_test?:boolean; elapsed_seconds?:number;
+  model_provenance?:Record<string,unknown>;
+  models:Record<string,{overall:PointMetric;rollout:(PointMetric & {horizon:number})[];per_feature?:Record<string,{normalized_rmse:number|null;mae:number|null;rmse:number|null}>}>
+}
+const pct=(n:number|null|undefined)=>n==null?"—":(n*100).toFixed(2)+"%"
+function IndependentBenchmark(){
+  const q=useQuery({queryKey:["independent-benchmark"],queryFn:async()=>{
+    const res=await fetch("/api/v1/training/runs/benchmark/independent",{cache:"no-store"})
+    if(!res.ok) throw new Error("Benchmark API "+res.status)
+    return (await res.json() as {reports:{id:string;report:IndependentReport}[]}).reports
+  },refetchInterval:10000})
+  const [id,setId]=useState("")
+  const [metric,setMetric]=useState<"mse"|"rmse">("mse")
+  const selected=q.data?.find(r=>r.id===id)??q.data?.[0]
+  const report=selected?.report
+  const models=Object.entries(report?.models??{}).sort((a,b)=>a[1].overall.mse-b[1].overall.mse)
+  const best=models[0]
+  const horizons=[...new Set(models.flatMap(([,m])=>m.rollout.map(v=>v.horizon)))].sort((a,b)=>a-b)
+  const features=[...new Set(models.flatMap(([,m])=>Object.keys(m.per_feature??{})))]
+  const data=horizons.map(h=>({horizon:"T+"+h, persistence:best?.[1].rollout.find(v=>v.horizon===h)?.[metric==="mse"?"baseline_mse":"baseline_rmse"],...Object.fromEntries(models.map(([name,m])=>[name,m.rollout.find(v=>v.horizon===h)?.[metric]]))}))
+  return <section className="space-y-4">
+    <div className="panel p-4 space-y-3">
+      <h2 className="text-lg font-semibold">Independent Benchmark · B-04</h2>
+      <p className="text-xs text-muted-foreground">Synthetic development cohort · normalized clinical space · research only. Not a locked confirmatory test.</p>
+      {q.isPending&&<p>Loading reports…</p>}
+      {q.error&&<p role="alert">{String(q.error)}</p>}
+      {!q.isPending&&!q.error&&!report&&<p>No B-04 report. Run scripts/benchmark_independent.py first.</p>}
+      {selected&&<select className="control" value={selected.id} onChange={e=>setId(e.target.value)}>{q.data?.map(r=><option key={r.id}>{r.id}</option>)}</select>}
+    </div>
+    {report&&best&&<>
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">{[["Test patients",report.test_patients],["Best overall MSE",fmt(best[1].overall.mse)],["Gain vs persistence",pct(best[1].overall.improvement)],["Model versions",models.length]].map(([label,value])=><div key={label} className="panel p-4"><p className="text-xs text-muted-foreground">{label}</p><p className="text-xl font-semibold tabular-nums mt-2">{value}</p></div>)}</div>
+      <div className="panel p-4 space-y-3"><h3 className="font-semibold text-sm">Overall MSE · lower is better</h3>{[["Persistence",best[1].overall.baseline_mse] as const,...models.map(([name,m])=>[name,m.overall.mse] as const)].map(([name,value])=><div key={name}><div className="flex justify-between text-xs mb-1"><span>{name}</span><span className="tabular-nums">{fmt(value)}</span></div><div className="h-3 bg-muted rounded overflow-hidden"><div className="h-full rounded" style={{width:(100*value/Math.max(1e-12,best[1].overall.baseline_mse,...models.map(([,m])=>m.overall.mse)))+"%",background:name==="Persistence"?"#888":colors[models.findIndex(([n])=>n===name)%colors.length]}}/></div></div>)}</div>
+      <div className="panel p-4"><div className="flex justify-between items-center mb-4"><h3 className="text-sm font-semibold">Multi-step prediction</h3><select className="control" value={metric} onChange={e=>setMetric(e.target.value as typeof metric)}><option value="mse">MSE</option><option value="rmse">RMSE</option></select></div><ResponsiveContainer width="100%" height={320}><LineChart data={data}><CartesianGrid vertical={false} stroke="var(--border)"/><XAxis dataKey="horizon"/><YAxis/><Tooltip/><Legend/><Line dataKey="persistence" name="Persistence" stroke="#888" strokeDasharray="5 4" dot={false}/>{models.map(([name],i)=><Line key={name} dataKey={name} stroke={colors[i%colors.length]} strokeWidth={2} strokeDasharray={name==="mwm-u-v01"?"5 3":undefined} isAnimationActive={false}/>)}</LineChart></ResponsiveContainer><p className="text-xs text-muted-foreground">J and U curves may overlap because U freezes the J point predictor.</p></div>
+      <div className="panel overflow-x-auto"><table className="w-full text-xs text-left"><thead><tr>{["Model","MSE","RMSE","Gain",...horizons.map(h=>"T+"+h+" MSE")].map(v=><th key={v} className="p-3">{v}</th>)}</tr></thead><tbody>{models.map(([name,m])=><tr key={name} className="border-t border-border"><td className="p-3">{name}</td><td>{fmt(m.overall.mse)}</td><td>{fmt(m.overall.rmse)}</td><td>{pct(m.overall.improvement)}</td>{horizons.map(h=><td key={h} className="p-3">{fmt(m.rollout.find(v=>v.horizon===h)?.mse)}</td>)}</tr>)}</tbody></table></div>
+      <div className="panel overflow-x-auto"><h3 className="p-4 text-sm font-semibold">T+1 feature metrics · normalized RMSE / raw MAE</h3><table className="w-full text-xs text-left"><thead><tr><th className="p-3">Feature</th>{models.map(([name])=><th key={name} className="p-3">{name}</th>)}</tr></thead><tbody>{features.map(f=><tr key={f} className="border-t border-border"><td className="p-3">{f}</td>{models.map(([name,m])=><td key={name} className="p-3">{fmt(m.per_feature?.[f]?.normalized_rmse)} / {fmt(m.per_feature?.[f]?.mae)}</td>)}</tr>)}</tbody></table></div>
+      <div className="panel p-4 space-y-2"><h3 className="text-sm font-semibold">Verification & provenance</h3><p className="text-xs">Shared protocol: {report.shared_evaluation_protocol===true?"Passed":"Not recorded"} · J/U point weights: {report.j_u_point_weights_equal===true?"Passed":"Not recorded"}</p><details><summary className="text-xs cursor-pointer">Model checkpoint provenance</summary><pre className="text-xs whitespace-pre-wrap break-all mt-2">{JSON.stringify(report.model_provenance??{},null,2)}</pre></details></div>
+    </>}
+  </section>
+}
+
 export default function BenchmarkPage() {
+  const [tab,setTab]=useState<"independent"|"probability"|"experiments">("independent")
   const runs = useQuery({queryKey:["benchmark-runs"],queryFn:fetchRuns,refetchInterval:10000})
   const available = (runs.data ?? []).filter(r=>r.model==="MWM-P" && r.status==="completed")
   const [selection,setSelection] = useState<string[] | null>(null)
@@ -56,7 +100,10 @@ export default function BenchmarkPage() {
   const features = [...new Set(models.flatMap(m=>Object.keys(m.features)))]
   return <div className="space-y-5">
     <header><h1 className="text-2xl font-semibold tracking-tight">Benchmark Center</h1><p className="text-xs text-muted-foreground mt-1">MWM-P · Experiment comparison · Research only</p></header>
-    <ProbabilityBenchmark/>
+    <div className="flex flex-wrap gap-2 border-b border-border pb-2">{(["independent","probability","experiments"] as const).map(t=><button key={t} onClick={()=>setTab(t)} className={"px-3 py-2 text-sm rounded-md "+(tab===t?"bg-muted font-semibold":"text-muted-foreground")}>{t==="independent"?"Independent":t==="probability"?"Probability":"Model Comparison"}</button>)}</div>
+    {tab==="independent"&&<IndependentBenchmark/>}
+    {tab==="probability"&&<ProbabilityBenchmark/>}
+    {tab==="experiments"&&<>
     <section className="panel p-4 space-y-3"><h2 className="text-sm font-semibold">Experiments · Select up to 5</h2>
     {runs.isPending&&<p>Loading experiments…</p>}{runs.error&&<p role="alert">{String(runs.error)}</p>}
     {!runs.isPending&&!available.length&&<p className="text-sm text-muted-foreground">No completed MWM-P experiments found.</p>}
@@ -70,6 +117,7 @@ export default function BenchmarkPage() {
     <section className="panel overflow-x-auto"><table className="w-full text-xs text-left"><thead><tr><th className="p-3">Horizon</th>{models.map(m=><th key={m.id} className="p-3">{m.id} · MSE / improvement</th>)}</tr></thead><tbody>{horizons.map(h=><tr key={h} className="border-t border-border"><td className="p-3">T+{h}</td>{models.map(m=>{const v=m.rollout.find(v=>v.horizon===h);return <td key={m.id} className="p-3">{fmt(v?.mse)} / {v&&v.baseline_mse>0?((1-v.mse/v.baseline_mse)*100).toFixed(2)+"%":"—"}</td>})}</tr>)}</tbody></table></section>
     <section className="panel p-4"><h2 className="text-sm font-semibold mb-4">Validation objective · Compare identical loss definitions only</h2><ResponsiveContainer width="100%" height={280}><LineChart data={curves}><CartesianGrid vertical={false} stroke="var(--border)"/><XAxis dataKey="epoch" type="number"/><YAxis/><Tooltip/><Legend/>{ids.map((id,i)=><Line key={id} dataKey={"run"+i} name={id} stroke={colors[i%colors.length]} dot={false}/>)}</LineChart></ResponsiveContainer></section>
     <section className="panel overflow-x-auto"><h2 className="p-4 text-sm font-semibold">Feature metrics · NRMSE / raw MAE</h2><table className="w-full text-xs text-left"><thead><tr><th className="p-3">Feature</th>{models.map(m=><th key={m.id} className="p-3">{m.id}</th>)}</tr></thead><tbody>{features.map(f=><tr key={f} className="border-t border-border"><td className="p-3">{f}</td>{models.map(m=><td key={m.id} className="p-3">{fmt(m.features[f]?.normalized_rmse)} / {fmt(m.features[f]?.mae)}</td>)}</tr>)}</tbody></table></section>
+    </>}
     </>}
   </div>
 }

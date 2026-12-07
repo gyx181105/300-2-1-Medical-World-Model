@@ -27,7 +27,7 @@ from packages.world_model.observation import (
 )
 
 from packages.world_model.dynamics import (
-    LatentDynamics,
+    build_dynamics,
 )
 
 
@@ -38,6 +38,7 @@ class DynamicsModel(nn.Module):
         observation: ObservationModel,
         hidden_dim: int = 128,
         rollout_steps: int = 3,
+        dynamics_config: dict | None = None,
     ):
 
         super().__init__()
@@ -56,10 +57,12 @@ class DynamicsModel(nn.Module):
         self.observation.eval()
 
         # 复用已有动力学网络。
-        self.dynamics = LatentDynamics(
+        self.dynamics_config = dict(dynamics_config or {"type": "mlp"})
+        self.dynamics = build_dynamics(
             latent_dim=self.latent_dim,
             action_dim=TREATMENT_DIM,
             hidden_dim=hidden_dim,
+            config=self.dynamics_config,
         )
 
     def train(self, mode: bool = True):
@@ -78,6 +81,7 @@ class DynamicsModel(nn.Module):
         checkpoint_path,
         hidden_dim: int = 128,
         rollout_steps: int = 3,
+        dynamics_config: dict | None = None,
     ):
 
         checkpoint = torch.load(
@@ -103,6 +107,7 @@ class DynamicsModel(nn.Module):
             observation=observation,
             hidden_dim=hidden_dim,
             rollout_steps=rollout_steps,
+            dynamics_config=dynamics_config,
         )
 
     # ==================================================

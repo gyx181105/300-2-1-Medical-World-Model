@@ -107,6 +107,8 @@ class StateEvolution:
         actual = [observed(i) for i in indices]
         points = [{"day": day, "features": dict(zip(CLINICAL_FEATURE_KEYS, row.tolist()))}
                   for day, row in zip([0] + [a["day"] for a in actual], raw)]
+        baseline = observed(start_index)["features"]
+        persistence = [{"day": a["day"], "features": baseline.copy()} for a in actual]
         metrics = {}
         for key in CLINICAL_FEATURE_KEYS:
             errors = [pred["features"][key] - obs["features"][key]
@@ -115,8 +117,17 @@ class StateEvolution:
                             "mae": sum(abs(e) for e in errors)/len(errors) if errors else None,
                             "rmse": (sum(e*e for e in errors)/len(errors))**0.5 if errors else None,
                             "bias": sum(errors)/len(errors) if errors else None}
+            m = metrics[key]
+            initial_value = baseline[key]
+            m["initial_bias"] = points[0]["features"][key] - initial_value if initial_value is not None else None
+            baseline_errors = [abs(initial_value - a["features"][key]) for a in actual
+                               if initial_value is not None and a["features"][key] is not None]
+            b = sum(baseline_errors)/len(baseline_errors) if baseline_errors else None
+            m["baseline_mae"] = b
+            m["baseline_count"] = len(baseline_errors)
+            m["mae_improvement"] = 1 - m["mae"]/b if b is not None and b > 0 else None
         return {"research_only": True, "data_source": "synthetic", "algorithm": self.algorithm,
                 "mode": "replay", "patient_id": patient_id, "start_index": start_index,
                 "points": points, "history": [observed(i) for i in range(n)],
-                "actual": actual, "metrics": metrics,
+                "actual": actual, "metrics": metrics, "persistence": persistence,
                 "warning": "Recorded future actions and visit intervals are supplied for retrospective replay; future clinical observations are evaluation targets only. Day zero prediction is reconstructed."}

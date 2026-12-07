@@ -26,6 +26,7 @@ class JobConfig(BaseModel):
     algorithm: Literal["mlp", "residual", "time_gated_residual"] = "mlp"
     gate: Literal["linear", "log", "exponential"] = "exponential"
     tau_days: float = Field(30, gt=0, le=3650)
+    time_weight: float = Field(0.0, ge=0, allow_inf_nan=False)
     epochs: int = Field(100, ge=1, le=1000)
     batch_size: int = Field(32, ge=1, le=512)
     lr: float = Field(0.001, gt=0, le=1)
@@ -91,6 +92,8 @@ def verify_result(job):
         return (config.get("algorithm") == report.get("algorithm") == expected
                 and all(config.get(k) == c[k] for k in
                         ("epochs", "batch_size", "lr", "patience", "rollout_steps"))
+                and config.get("time_weight", 0.0) == c.get("time_weight", 0.0)
+                and report.get("time_weight", 0.0) == c.get("time_weight", 0.0)
                 and fingerprint(source(c["observation"]) / "best.pt") == job["source_sha256"]
                 and (out / "best.pt").is_file())
     except (OSError, ValueError, KeyError, HTTPException):

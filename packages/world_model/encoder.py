@@ -33,3 +33,38 @@ class StateEncoder(nn.Module):
         h_seq, _ = self.gru(x_in)
         z_seq = self.to_latent(h_seq)
         return h_seq, z_seq
+
+
+class VisitMLPEncoder(nn.Module):
+    """Visit-local baseline; deliberately does not aggregate history."""
+    def __init__(self, input_dim, hidden_dim=128, latent_dim=128, dropout=0.1):
+        super().__init__()
+        self.net = nn.Sequential(nn.Linear(input_dim, hidden_dim), nn.SiLU(),
+                                 nn.Linear(hidden_dim, hidden_dim), nn.SiLU())
+        self.to_latent = nn.Sequential(nn.Linear(hidden_dim, latent_dim), nn.Tanh(), nn.Dropout(dropout))
+
+    def forward(self, x_in, lengths=None):
+        h = self.net(x_in)
+        return h, self.to_latent(h)
+
+
+class LSTMEncoder(nn.Module):
+    """Causal recurrent alternative with the same tensor interface."""
+    def __init__(self, input_dim, hidden_dim=128, latent_dim=128, dropout=0.1):
+        super().__init__()
+        self.lstm = nn.LSTM(input_dim, hidden_dim, batch_first=True)
+        self.to_latent = nn.Sequential(nn.Linear(hidden_dim, latent_dim), nn.Tanh(), nn.Dropout(dropout))
+
+    def forward(self, x_in, lengths=None):
+        h, _ = self.lstm(x_in)
+        return h, self.to_latent(h)
+
+
+ENCODER_REGISTRY = {"gru": StateEncoder, "mlp": VisitMLPEncoder, "lstm": LSTMEncoder}
+
+
+def build_encoder(*, input_dim, hidden_dim=128, latent_dim=128, dropout=0.1, config=None):
+    kind = (config or {}).get("type", "gru")
+    if kind not in ENCODER_REGISTRY:
+        raise ValueError(f"Unknown encoder: {kind}")
+    return ENCODER_REGISTRY[kind](input_dim, hidden_dim, latent_dim, dropout)

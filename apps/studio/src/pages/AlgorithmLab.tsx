@@ -1,3 +1,4 @@
+import StateEvolution from "../components/StateEvolution"
 import AlgorithmJobs from "../components/AlgorithmJobs"
 import { useState } from "react"
 import { useQuery } from "@tanstack/react-query"
@@ -59,6 +60,7 @@ export default function AlgorithmLab() {
       {selected.history.some(h=>h.train_time_loss!==undefined) && <><h3 className="text-sm font-semibold">Time consistency loss · λ {selected.config.time_weight??0}</h3><p className="text-xs muted">Unweighted temporal loss; zero when disabled. Validation loss excludes regularization.</p><ResponsiveContainer width="100%" height={220}><LineChart data={selected.history}><XAxis dataKey="epoch"/><YAxis/><Tooltip/><Legend/><Line dataKey="train_time_loss" stroke="#0d9488" dot={false}/></LineChart></ResponsiveContainer></>}
       <div className="overflow-x-auto"><table className="w-full text-xs text-left"><thead><tr><th className="p-2">Clinical feature</th><th>Normalized RMSE</th><th>Raw MAE</th><th>Raw RMSE</th><th>Baseline MAE</th><th>Improvement</th><th>R²</th><th>Bias</th><th>Count</th></tr></thead><tbody>{Object.entries(selected.report.test.per_feature??{}).map(([k,v])=><tr key={k} className="border-t border-border"><td className="p-2">{k}</td><td>{fmt(v.normalized_rmse)}</td><td>{fmt(v.mae)}</td><td>{fmt(v.rmse)}</td><td>{fmt(v.baseline_mae)}</td><td>{typeof v.mae_improvement === 'number' && Number.isFinite(v.mae_improvement) ? `${(100*v.mae_improvement).toFixed(2)}%` : '—'}</td><td>{fmt(v.r2)}</td><td>{fmt(v.bias)}</td><td>{v.count??'—'}</td></tr>)}</tbody></table></div>
       <details><summary className="text-sm cursor-pointer">Recorded configuration</summary><pre className="overflow-auto text-xs p-3">{JSON.stringify({protocol_id:selected.protocol_id,control_id:selected.control_id,config_id:selected.config_id,config:selected.config},null,2)}</pre></details></section>
+      <StateEvolution key={selected.id} runId={selected.id}/>
     </>}
     </>}
   </div>

@@ -159,6 +159,8 @@ def get_run(run_id: str):
         "encoder.pt",
         "dynamics.pt",
         "predictor.pt",
+        "uncertainty.pt",
+        "calibration.json",
         "config.json",
         "history.json",
         "evaluation.json",

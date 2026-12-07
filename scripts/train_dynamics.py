@@ -160,7 +160,16 @@ def main():
         choices=["auto", "cpu", "mps", "cuda"],
     )
 
+    parser.add_argument("--dynamics", choices=["mlp", "residual", "time_gated_residual"], default="mlp")
+    parser.add_argument("--gate", choices=["linear", "log", "exponential"], default="exponential")
+    parser.add_argument("--tau-days", type=float, default=30.0)
     args = parser.parse_args()
+    algorithm = {"type": args.dynamics}
+    if args.dynamics == "time_gated_residual":
+        if not math.isfinite(args.tau_days) or args.tau_days <= 0:
+            parser.error("tau-days must be finite and positive")
+        algorithm.update(gate=args.gate, tau_days=args.tau_days)
+
 
     if min(
         args.epochs,
@@ -262,6 +271,7 @@ def main():
         checkpoint_path,
         hidden_dim=128,
         rollout_steps=args.rollout_steps,
+        dynamics_config=algorithm,
     ).to(device)
 
     optimizer = torch.optim.AdamW(
@@ -284,7 +294,8 @@ def main():
 
     config = {
         "model": "MWM-D",
-        "version": "0.1.0",
+        "version": "0.1.0" if args.dynamics == "mlp" else "0.2.0",
+        "algorithm": algorithm,
         "research_only": True,
         "data": str(args.data),
         "observation_checkpoint": str(
@@ -323,6 +334,7 @@ def main():
     print("MWM-D DYNAMICS MODEL TRAINING")
     print("=" * 65)
 
+    print("Algorithm:", algorithm)
     print("Device:", device)
     print("Trainable:", parameters)
     print("Frozen:", frozen_parameters)

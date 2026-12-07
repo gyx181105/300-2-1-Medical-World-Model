@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState, type ReactNode } from "react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 
+import { LineChart, Line, XAxis, YAxis, Tooltip, Legend, ResponsiveContainer } from "recharts"
+
 const base = "/api/v1/algorithm-jobs"
 
 type Job = {
@@ -64,7 +66,7 @@ function Field({
   )
 }
 
-export default function AlgorithmJobs() {
+export default function AlgorithmJobs({ onInspect }: { onInspect?: (id: string) => void }) {
   const client = useQueryClient()
   const [config, setConfig] = useState({
     stage: "dynamics",
@@ -84,7 +86,7 @@ export default function AlgorithmJobs() {
     rollout_steps: 3,
     device: "auto",
     data: "msp-v01",
-    observation: "mwm-o-v01",
+    observation: "",
   })
   const [selected, setSelected] = useState("")
   const [busy, setBusy] = useState(false)
@@ -105,6 +107,17 @@ export default function AlgorithmJobs() {
   const jobs = useQuery({
     queryKey: ["algorithm-jobs"],
     queryFn: () => request<{ jobs: Job[] }>(""),
+    refetchInterval: 2000,
+  })
+  const observations = useQuery({
+    queryKey: ["observation-artifacts"],
+    queryFn: () => request<{ runs: { id: string; config: { treatment_alignment?: string; data?: string }; report: { best_epoch?: number; test?: Record<string, unknown> } }[] }>("/observations"),
+    refetchInterval: 3000,
+  })
+  const metrics = useQuery({
+    queryKey: ["job-metrics", selected],
+    queryFn: () => request<{ job: Job; history: { epoch: number; train_loss: number; val_loss: number; train_clinical_loss?: number }[]; report: Record<string, unknown> | null }>("/" + selected + "/metrics"),
+    enabled: !!selected,
     refetchInterval: 2000,
   })
   const log = useQuery({
@@ -319,14 +332,13 @@ export default function AlgorithmJobs() {
                   label="Observation checkpoint"
                   hint="Frozen MWM-O run id"
                 >
-                  <input
-                    required
-                    className="control w-full"
-                    value={config.observation}
-                    onChange={(e) =>
-                      setConfig({ ...config, observation: e.target.value })
-                    }
-                  />
+                  <select required className="control w-full" value={config.observation}
+                    onChange={(e) => setConfig({ ...config, observation: e.target.value })}>
+                    <option value="">Select observation checkpoint</option>
+                    {observations.data?.runs.map((run) => (
+                      <option key={run.id} value={run.id}>{run.id} · {run.config.treatment_alignment === "previous_visit" ? "aligned" : "legacy"}</option>
+                    ))}
+                  </select>
                 </Field>
               ) : null}
             </div>
@@ -474,7 +486,7 @@ export default function AlgorithmJobs() {
 
           <div className="flex flex-wrap items-center gap-3 pt-1">
             <button
-              disabled={busy || !registry.data}
+              disabled={busy || !registry.data || (dynamics && !observations.data?.runs.some(r => r.id === config.observation))}
               className="rounded-md bg-foreground px-4 py-2 text-sm font-medium text-background disabled:opacity-50"
               type="submit"
             >
@@ -620,6 +632,30 @@ export default function AlgorithmJobs() {
         </div>
       </section>
 
+      <section className="panel p-5 space-y-3">
+        <h2 className="font-semibold">Training metrics</h2>
+        {metrics.error ? <p role="alert" className="text-sm text-red-500">{String(metrics.error)}</p> : null}
+        {metrics.data?.history.length ? (
+          <ResponsiveContainer width="100%" height={240}>
+            <LineChart data={metrics.data.history}>
+              <XAxis dataKey="epoch" /><YAxis /><Tooltip /><Legend />
+              <Line dataKey="train_loss" name="Train objective" stroke="#2563eb" dot={false} />
+              <Line dataKey="val_loss" name="Validation objective" stroke="#dc2626" dot={false} />
+              <Line dataKey="train_clinical_loss" name="Clinical loss" stroke="#0d9488" dot={false} />
+            </LineChart>
+          </ResponsiveContainer>
+        ) : <p className="text-xs muted">Waiting for recorded epochs.</p>}
+        {metrics.data?.job.status === "completed" && metrics.data.report ? (
+          <>
+            {metrics.data.job.config.stage === "observation" ? (
+              <button className="control" onClick={() => setConfig(c => ({ ...c, stage: "dynamics", observation: selected, data: String(metrics.data?.job.config.data ?? c.data) }))}>Use checkpoint for dynamics</button>
+            ) : <button className="control" onClick={() => onInspect?.(selected)}>Inspect completed run</button>}
+            <details><summary className="text-sm cursor-pointer">Evaluation report</summary>
+              <pre className="max-h-80 overflow-auto text-xs">{JSON.stringify(metrics.data.report, null, 2)}</pre>
+            </details>
+          </>
+        ) : null}
+      </section>
       <section className="panel flex min-h-[16rem] flex-col overflow-hidden">
         <div className="flex items-center justify-between gap-3 border-b border-border px-5 py-3">
           <h2 className="text-sm font-semibold">

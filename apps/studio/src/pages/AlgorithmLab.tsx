@@ -112,7 +112,8 @@ export default function AlgorithmLab() {
 
   const all = query.data ?? []
   const groups = [...new Set(all.map((r) => r.protocol_id))]
-  const active = groups.includes(protocol) ? protocol : groups[0]
+  const inspectedProtocol = tab === "inspect" ? all.find(r => r.id === id)?.protocol_id : undefined
+  const active = inspectedProtocol ?? (groups.includes(protocol) ? protocol : groups[0])
   const family = all.filter((r) => r.protocol_id === active)
   const controls = [...new Set(family.map((r) => r.control_id))]
   const activeControl = controls.includes(control) ? control : controls[0]
@@ -185,7 +186,7 @@ export default function AlgorithmLab() {
         ))}
       </div>
 
-      {tab === "train" ? <AlgorithmJobs /> : null}
+      {tab === "train" ? <AlgorithmJobs onInspect={(runId) => { const run = all.find(r => r.id === runId); if (run) setProtocol(run.protocol_id); setStrict(false); setAlgorithm("all"); openInspect(runId); void query.refetch() }} /> : null}
 
       {tab === "compare" ? (
         <>

@@ -18,9 +18,14 @@ class StateEvolution:
         if c["model"] != "MWM-D" or c["feature_keys"] != list(CLINICAL_FEATURE_KEYS):
             raise ValueError("Incompatible MWM-D checkpoint")
         state = ck["model_state"]
+        obs_hidden = c.get("observation_hidden_dim")
+        if obs_hidden is None:
+            # Legacy checkpoints used a fixed GRU observation architecture.
+            obs_hidden = state["observation.encoder.gru.weight_hh_l0"].shape[1]
         obs = ObservationModel(feature_dim=FEATURE_DIM, treatment_dim=TREATMENT_DIM,
-            hidden_dim=state["observation.encoder.gru.weight_hh_l0"].shape[1],
-            latent_dim=c["latent_dim"])
+            hidden_dim=obs_hidden, latent_dim=c["latent_dim"],
+            encoder_config=c.get("encoder_config"),
+            decoder_config=c.get("decoder_config"))
         self.model = DynamicsModel(obs, hidden_dim=c["hidden_dim"],
             rollout_steps=c["rollout_steps"], dynamics_config=c.get("algorithm"))
         self.model.load_state_dict(state, strict=True)

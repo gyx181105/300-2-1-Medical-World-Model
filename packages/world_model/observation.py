@@ -28,11 +28,11 @@ from packages.data.dataset import (
 )
 
 from packages.world_model.encoder import (
-    StateEncoder,                 # 状态编码器
+    build_encoder,
 )
 
 from packages.world_model.decoder import (
-    FeatureDecoder,               # 特征解码器  
+    build_decoder,  
 )
 
 
@@ -45,6 +45,8 @@ class ObservationModel(nn.Module):       # 观测模型类，继承自 PyTorch �
         hidden_dim: int = 128,            # 隐藏层维度
         latent_dim: int = 128,            # 潜在维度
         dropout: float = 0.1,
+        encoder_config: dict | None = None,
+        decoder_config: dict | None = None,
     ):                                # 初始化方法，接受特征维度、治疗维度、隐藏层维度、潜在维度、dropout率作为参数
 
         super().__init__()
@@ -70,7 +72,10 @@ class ObservationModel(nn.Module):       # 观测模型类，继承自 PyTorch �
         )  # 输入维度
 
         # 患者历史状态编码器。
-        self.encoder = StateEncoder(
+        self.encoder_config = dict(encoder_config or {"type": "gru"})
+        self.decoder_config = dict(decoder_config or {"type": "mlp"})
+        self.encoder = build_encoder(
+            config=self.encoder_config,
             input_dim=self.input_dim,  # 输入维度
             hidden_dim=hidden_dim,    # 隐藏层维度
             latent_dim=latent_dim,    # 潜在维度
@@ -79,7 +84,8 @@ class ObservationModel(nn.Module):       # 观测模型类，继承自 PyTorch �
 
         # 独立的临床观测重建网络。
         # 此处预测绝对标准化数值，而非未来残差。
-        self.reconstructor = FeatureDecoder(
+        self.reconstructor = build_decoder(
+            config=self.decoder_config,
             latent_dim=latent_dim,    # 潜在维度
             feature_dim=feature_dim,  # 特征维度
             hidden_dim=hidden_dim,    # 隐藏层维度

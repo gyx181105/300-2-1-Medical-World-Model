@@ -69,3 +69,54 @@ class StateEvolution:
                 "points": [{"day": day, "features": dict(zip(CLINICAL_FEATURE_KEYS, row.tolist()))}
                            for day, row in zip([0] + days, raw)],
                 "warning": "Day zero is reconstructed, not measured. Fixed action is not a causal treatment estimate."}
+
+    @torch.no_grad()
+    def replay(self, patient_id, start_index, horizon_days=180):
+        p = self.patients[patient_id]
+        batch = normalize_batch(collate_trajectories([MSPDataset([p])[0]]), self.normalizer)
+        length = int(batch["lengths"][0])
+        if not 0 <= start_index < length - 1:
+            raise ValueError("Replay requires a subsequent visit")
+        n = start_index + 1
+        history = {k: batch[k][:, :n] for k in
+                   ("features", "missing", "delta_t", "treatment", "pad_mask")}
+        history["lengths"] = torch.tensor([n])
+        initial = self.model.encode_states(history)[:, -1]
+        origin = p.visits[start_index].observation.days_from_index
+
+        def observed(i):
+            obs = p.visits[i].observation
+            return {"day": obs.days_from_index - origin,
+                    "features": {k: None if obs.missing_mask[k] else obs.features[k]
+                                 for k in CLINICAL_FEATURE_KEYS}}
+
+        indices = [i for i in range(n, length)
+                   if p.visits[i].observation.days_from_index - origin <= horizon_days]
+        if not indices:
+            raise ValueError("No recorded follow-up within selected horizon")
+        state = initial
+        states = [initial]
+        for i in indices:
+            state = self.model.predict_step(state, batch["treatment"][:, i-1],
+                                            batch["delta_t"][:, i])
+            states.append(state)
+        raw = self.normalizer.inverse_transform(
+            self.model.observation.reconstructor(torch.cat(states, dim=0)))
+        if not torch.isfinite(raw).all():
+            raise RuntimeError("Nonfinite prediction")
+        actual = [observed(i) for i in indices]
+        points = [{"day": day, "features": dict(zip(CLINICAL_FEATURE_KEYS, row.tolist()))}
+                  for day, row in zip([0] + [a["day"] for a in actual], raw)]
+        metrics = {}
+        for key in CLINICAL_FEATURE_KEYS:
+            errors = [pred["features"][key] - obs["features"][key]
+                      for pred, obs in zip(points[1:], actual) if obs["features"][key] is not None]
+            metrics[key] = {"count": len(errors),
+                            "mae": sum(abs(e) for e in errors)/len(errors) if errors else None,
+                            "rmse": (sum(e*e for e in errors)/len(errors))**0.5 if errors else None,
+                            "bias": sum(errors)/len(errors) if errors else None}
+        return {"research_only": True, "data_source": "synthetic", "algorithm": self.algorithm,
+                "mode": "replay", "patient_id": patient_id, "start_index": start_index,
+                "points": points, "history": [observed(i) for i in range(n)],
+                "actual": actual, "metrics": metrics,
+                "warning": "Recorded future actions and visit intervals are supplied for retrospective replay; future clinical observations are evaluation targets only. Day zero prediction is reconstructed."}

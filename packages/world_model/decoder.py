@@ -34,3 +34,26 @@ class FeatureDecoder(nn.Module):
 
     def forward(self, z: torch.Tensor) -> torch.Tensor:
         return self.net(z)
+
+
+class LinearDecoder(nn.Module):
+    """Linear readout baseline, with explicit absolute/residual initialization."""
+    def __init__(self, latent_dim, feature_dim, hidden_dim=128, zero_init_out=True):
+        super().__init__()
+        self.net = nn.Linear(latent_dim, feature_dim)
+        if zero_init_out:
+            nn.init.zeros_(self.net.weight)
+            nn.init.zeros_(self.net.bias)
+
+    def forward(self, z):
+        return self.net(z)
+
+
+DECODER_REGISTRY = {"mlp": FeatureDecoder, "linear": LinearDecoder}
+
+
+def build_decoder(*, latent_dim, feature_dim, hidden_dim=128, zero_init_out=True, config=None):
+    kind = (config or {}).get("type", "mlp")
+    if kind not in DECODER_REGISTRY:
+        raise ValueError(f"Unknown decoder: {kind}")
+    return DECODER_REGISTRY[kind](latent_dim, feature_dim, hidden_dim, zero_init_out)

@@ -323,6 +323,7 @@ def main():
         "algorithm": algorithm,
         "time_weight": args.time_weight,
         "clinical_weight": args.clinical_weight,
+        "selection_metric": "latent_rollout_plus_weighted_clinical_mse",
         "research_only": True,
         "data": str(args.data),
         "observation_checkpoint": str(
@@ -412,6 +413,14 @@ def main():
             for item in val["rollout"]
         )
 
+        val_latent_loss = val_loss
+        clinical_metrics = [m for m in val["per_feature"].values() if m["count"] > 0]
+        clinical_count = sum(m["count"] for m in clinical_metrics)
+        val_clinical_loss = (sum(m["normalized_rmse"] ** 2 * m["count"] for m in clinical_metrics) / clinical_count) if clinical_count else 0.0
+        if args.clinical_weight and not clinical_count:
+            raise RuntimeError("No observed clinical validation targets")
+        val_loss = val_latent_loss + args.clinical_weight * val_clinical_loss
+
         val_baseline = sum(
             item["baseline_mse"]
             * 0.5 ** (item["horizon"] - 1)
@@ -453,6 +462,8 @@ def main():
             "train_time_loss": temporal_loss,
             "train_clinical_loss": clinical_loss,
             "val_loss": val_loss,
+            "val_latent_loss": val_latent_loss,
+            "val_clinical_loss": val_clinical_loss,
             "val_baseline_mse": val_baseline,
             "val_single_step_mse": val["mse"],
             "best": improved,

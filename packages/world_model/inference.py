@@ -116,6 +116,7 @@ class WorldModelService:
             observation=observation,
             hidden_dim=d_config["hidden_dim"],
             rollout_steps=d_config["rollout_steps"],
+            dynamics_config=d_config.get("algorithm"),
         )
 
         # 兼容 V0.1 和 V0.2 模型权重。

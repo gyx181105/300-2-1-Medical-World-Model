@@ -61,3 +61,22 @@ def test_original_targets_retained():
     assert a["metrics"]["overall"]["count"]==b["metrics"]["overall"]["count"]==80
     assert a["metrics"]["overall"]["mse"]==0
     assert b["metrics"]["overall"]["mse"]==1
+
+def test_feature_mask():
+    from packages.training.robustness import mask_feature
+    b=batch()
+    c,n,d=mask_feature(b,"afp")
+    assert n==7 and d==70
+    assert c["features"][0,:,0].eq(0).all()
+    assert c["features"][...,1:].eq(1).all()
+    assert not b["missing"].any()
+
+def test_feature_matrix():
+    report=evaluate_missingness(Fake(),[batch()],"cpu",features=True)
+    assert len(report["scenarios"])==11
+    assert report["task"]=="MWM-B-05B"
+    row=report["scenarios"][1]
+    assert row["masked_feature"]=="afp"
+    assert row["metrics"]["overall"]["count"]==80
+    assert row["feature_mse_delta"]["afp"]==1
+    assert row["feature_mse_delta"]["alt"]==0

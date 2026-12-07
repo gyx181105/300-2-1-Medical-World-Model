@@ -8,6 +8,7 @@ import {
   fetchHistory,
 } from "../lib/api"
 
+import UncertaintyEvaluation from "../components/UncertaintyEvaluation"
 import MetricCard from "../components/MetricCard"
 import ModelComparison from "../components/ModelComparison"
 import LossChart from "../components/LossChart"
@@ -34,6 +35,7 @@ function EvaluationPanels({
 }: {
   evaluation: Evaluation
 }) {
+  if (evaluation.model === "MWM-U") return <UncertaintyEvaluation evaluation={evaluation} />
   return (
     <div className="space-y-5">
       {evaluation.test.rollout && (
@@ -71,6 +73,7 @@ export default function TrainingPage({
   // 优先展示正式实验，而不是 smoke test。
   const runId =
     selected ||
+    runs.find(r => r.id === "mwm-u-v01")?.id ||
     runs.find(r => r.id === "mwm-j-v01")?.id ||
     runs.find(r => r.id === "mwm-p-v01")?.id ||
     runs.find(r => r.id === "mwm-o-v01")?.id ||

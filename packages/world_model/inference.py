@@ -71,8 +71,11 @@ class WorldModelService:
 
         config = checkpoint["config"]
 
-        if config["model"] != "MWM-P":
-            raise ValueError("需要 MWM-P 权重")
+        if config["model"] not in ("MWM-P", "MWM-J"):
+            raise ValueError("需要 MWM-P 或 MWM-J 完整模型权重")
+
+        if config["model"] == "MWM-J" and config.get("prediction_mode") != "residual":
+            raise ValueError("联合模型必须使用残差预测模式")
 
         if config["feature_keys"] != list(
             CLINICAL_FEATURE_KEYS
@@ -476,7 +479,7 @@ class WorldModelService:
             "mode": mode,
             "research_only": True,
             "data_source": "synthetic",
-            "model": "MWM-O+D+P",
+            "model": self.config["model"],
             "model_version": self.config.get(
                 "version",
                 "0.1.0",

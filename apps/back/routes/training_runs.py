@@ -173,6 +173,23 @@ def calibration_reports():
     return {"reports": reports}
 
 
+@router.get("/benchmark/probability")
+def probability_benchmarks():
+    """Read completed B-03 reports without loading model weights."""
+    reports = []
+    if ARTIFACTS_DIR.exists():
+        for path in sorted(ARTIFACTS_DIR.glob("mwm-b-*")):
+            if path.is_symlink() or not path.is_dir():
+                continue
+            file = path / "evaluation.json"
+            if file.is_symlink() or not file.is_file():
+                continue
+            report = read_json(file)
+            if isinstance(report, dict) and report.get("task") == "MWM-B-03" and isinstance(report.get("models"), dict):
+                reports.append({"id": path.name, "report": report})
+    return {"reports": reports}
+
+
 @router.get("/{run_id}")
 def get_run(run_id: str):
 
@@ -188,6 +205,8 @@ def get_run(run_id: str):
         "predictor.pt",
         "uncertainty.pt",
         "calibration.json",
+        "baseline_parameters.json",
+        "cohort_report.json",
         "config.json",
         "history.json",
         "evaluation.json",

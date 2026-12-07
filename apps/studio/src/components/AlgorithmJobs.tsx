@@ -2,7 +2,7 @@ import { useState } from "react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 
 const base = "/api/v1/algorithm-jobs"
-type Job = {id:string; status:string; config:Record<string,unknown>}
+type Job = {id:string; status:string; epoch?:number; max_epochs?:number; config:Record<string,unknown>}
 async function request<T>(path:string, body?:unknown):Promise<T> {
   const res = await fetch(base+path, body === undefined ? {cache:"no-store"} : {method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)})
   if (!res.ok) throw new Error(await res.text())
@@ -40,7 +40,7 @@ export default function AlgorithmJobs() {
       <button disabled={busy||!registry.data} className="border rounded px-4 py-2 text-sm" type="submit">Create experiment</button>
     </form>
     {(error||registry.error||jobs.error||log.error)&&<p role="alert" className="text-sm text-red-500 break-all">{error||String(registry.error||jobs.error||log.error)}</p>}
-    <div className="overflow-x-auto"><table className="w-full text-xs text-left"><thead><tr><th>Experiment</th><th>Status</th><th>Algorithm</th><th>Actions</th></tr></thead><tbody>{jobs.data?.jobs.map(j=><tr key={j.id} className="border-t border-border"><td className="py-2"><button className="underline" onClick={()=>setSelected(j.id)}>{j.id}</button></td><td>{j.status}</td><td>{String(j.config.algorithm)}</td><td>{j.status==="created"&&<button disabled={busy} className="border rounded px-2" onClick={()=>void action("/"+j.id+"/start",{})}>Start</button>}{j.status==="running"&&<button disabled={busy} className="border rounded px-2" onClick={()=>void action("/"+j.id+"/stop",{})}>Stop</button>}</td></tr>)}</tbody></table></div>
+    <div className="overflow-x-auto"><table className="w-full text-xs text-left"><thead><tr><th>Experiment</th><th>Status</th><th>Epoch progress</th><th>Algorithm</th><th>Actions</th></tr></thead><tbody>{jobs.data?.jobs.map(j=><tr key={j.id} className="border-t border-border"><td className="py-2"><button className="underline" onClick={()=>setSelected(j.id)}>{j.id}</button></td><td>{j.status}</td><td className="min-w-32"><progress className="w-24 accent-red-600" value={j.epoch??0} max={j.max_epochs??1}/><span className="ml-2">{j.epoch??0}/{j.max_epochs??"—"}</span></td><td>{String(j.config.algorithm)}</td><td>{j.status==="created"&&<button disabled={busy} className="border rounded px-2" onClick={()=>void action("/"+j.id+"/start",{})}>Start</button>}{j.status==="running"&&<button disabled={busy} className="border rounded px-2" onClick={()=>void action("/"+j.id+"/stop",{})}>Stop</button>}</td></tr>)}</tbody></table></div>
     {selected&&<div><h3 className="text-xs font-semibold mb-2">Live log · {selected}</h3><pre className="max-h-80 overflow-auto whitespace-pre-wrap text-xs bg-muted p-3">{log.data?.log||"No output yet"}</pre></div>}
   </section>
 }

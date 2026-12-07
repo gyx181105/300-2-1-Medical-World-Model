@@ -21,23 +21,25 @@ def corrupt_batch(batch, rate, seed=42):
     return result, int(removed.sum()), int(eligible.sum())
 
 @torch.no_grad()
-def evaluate_missingness(model, loader, device, rates=(0,.1,.2,.3,.5,.7), seed=42):
+def evaluate_missingness(model, loader, device, rates=(0,.1,.2,.3,.5,.7), seed=42, *, features=False):
     """Score every scenario against the original observed targets, not masked targets.
     The current causal GRU and causal residual anchor permit whole-sequence masking.
     Future treatment schedules and visit intervals remain known as in B-04.
     """
     if not rates or rates[0] != 0 or sorted(set(rates)) != list(rates):
         raise ValueError("rates must be unique ascending and start at zero")
+    from packages.data.schemas import CLINICAL_FEATURE_KEYS
     model.eval()
     rows = []
-    for rate in rates:
+    scenarios = [None, *CLINICAL_FEATURE_KEYS] if features else rates
+    for rate in scenarios:
         buckets = {}
         removed = eligible = 0
         baseline_sse = 0.0
         baseline_count = 0
         for original in loader:
             original = {k:v.to(device) if isinstance(v,torch.Tensor) else v for k,v in original.items()}
-            batch, n, d = corrupt_batch(original, rate, seed)
+            batch, n, d = (mask_feature(original, rate) if features else corrupt_batch(original, rate, seed))
             removed += n
             eligible += d
             states = model.world_model.dynamics.encode_states(batch)
@@ -70,6 +72,37 @@ def evaluate_missingness(model, loader, device, rates=(0,.1,.2,.3,.5,.7), seed=4
     for row in rows:
         base = rows[0]["metrics"]["overall"]["mse"]
         row["mse_change"] = row["metrics"]["overall"]["mse"]-base
-    return {"model":"MWM-B","task":"MWM-B-05A","version":"0.1.0","research_only":True,
+    result = {"model":"MWM-B","task":"MWM-B-05B" if features else "MWM-B-05A","version":"0.1.0","research_only":True,
             "seed":seed,"metric_space":"clinical_normalized","target_policy":"original_observed",
             "scenarios":rows}
+    if features:
+        result["feature_keys"] = list(CLINICAL_FEATURE_KEYS)
+        reference = pooled_feature_mse(rows[0]["metrics"])
+        for row in rows:
+            row["masked_feature"] = row.pop("rate")
+            values = pooled_feature_mse(row["metrics"])
+            row["feature_mse_delta"] = {k: values[k]-reference[k] if values[k] is not None and reference[k] is not None else None for k in reference}
+    return result
+
+def mask_feature(batch, feature):
+    """Remove one input feature across all visits, preserving original targets."""
+    from packages.data.schemas import CLINICAL_FEATURE_KEYS
+    eligible = ~batch["missing"].bool() & batch["pad_mask"].bool().unsqueeze(-1)
+    removed = torch.zeros_like(eligible)
+    if feature is not None:
+        index = CLINICAL_FEATURE_KEYS.index(feature)
+        removed[..., index] = eligible[..., index]
+    result = dict(batch)
+    result["missing"] = batch["missing"].bool() | removed
+    result["features"] = batch["features"].masked_fill(removed, 0)
+    return result, int(removed.sum()), int(eligible.sum())
+
+def pooled_feature_mse(report):
+    """Pool by valid target count, not equal horizon weights."""
+    from packages.data.schemas import CLINICAL_FEATURE_KEYS
+    result = {}
+    for key in CLINICAL_FEATURE_KEYS:
+        items = [r["per_feature"][key] for r in report["rollout"]]
+        count = sum(i["count"] for i in items)
+        result[key] = sum(i["count"]*i["mse"] for i in items if i["count"])/count if count else None
+    return result

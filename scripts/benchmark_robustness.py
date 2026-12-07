@@ -15,11 +15,14 @@ def main():
     p.add_argument("--source",type=Path,default=Path("artifacts/msp-v01"))
     p.add_argument("--cohorts",type=Path,default=Path("artifacts/mwm-c-data-v01"))
     p.add_argument("--uncertainty",type=Path,default=Path("artifacts/mwm-u-v01"))
-    p.add_argument("--out",type=Path,default=Path("artifacts/mwm-b-robustness-v01"))
+    p.add_argument("--out",type=Path)
+    p.add_argument("--mode",choices=["random","feature"],default="random")
     p.add_argument("--device",default="cpu")
     p.add_argument("--batch-size",type=int,default=32)
     p.add_argument("--seed",type=int,default=42)
     args = p.parse_args()
+    if args.out is None:
+        args.out = Path('artifacts/mwm-b-robustness-feature-v01' if args.mode=='feature' else 'artifacts/mwm-b-robustness-v01')
     if args.out.exists() and any(args.out.iterdir()):
         raise FileExistsError(args.out)
     device = resolve_device(args.device)
@@ -30,7 +33,7 @@ def main():
     weights = snapshot_weights(model)
     norm = deepcopy(normalizer.state_dict())
     loader = create_calibration_loader(args.cohorts/"test",normalizer,"test",batch_size=args.batch_size)
-    report = evaluate_missingness(model,loader,device,seed=args.seed)
+    report = evaluate_missingness(model,loader,device,seed=args.seed,features=args.mode=='feature')
     verify_weights(model,weights)
     verify_normalizer(normalizer,norm)
     if sha256_file(checkpoint)!=digest:
@@ -47,11 +50,12 @@ def main():
     save_json(args.out/"config.json",{k:v for k,v in report.items() if k!="scenarios"})
     save_json(args.out/"cohort_report.json",cohorts)
     save_json(args.out/"evaluation.json",report)
-    print("Rate     Actual     MSE        CRPS       PICP90     MPIW90     Persistence")
+    print("Scenario     Actual     MSE        CRPS       PICP90     MPIW90     Persistence")
     for row in report["scenarios"]:
         m=row["metrics"]["overall"]
         i=m["intervals"]["90"]
-        print(f"{row['rate']:6.0%} {row['actual_added_missing_rate']:9.2%} {m['mse']:10.6f} {m['crps']:10.6f} {i['picp']:10.2%} {i['mpiw']:10.6f} {row['persistence_mse']:10.6f}")
+        label = (row["masked_feature"] or "none") if args.mode=="feature" else f"{row['rate']:.0%}"
+        print(f"{label:>12} {row['actual_added_missing_rate']:9.2%} {m['mse']:10.6f} {m['crps']:10.6f} {i['picp']:10.2%} {i['mpiw']:10.6f} {row['persistence_mse']:10.6f}")
     print("Integrity: PASSED")
     print("Artifacts:",args.out)
 

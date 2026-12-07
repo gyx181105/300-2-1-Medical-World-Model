@@ -42,6 +42,7 @@ from packages.training.dynamics_metrics import (
 )
 
 from packages.training.io import save_json
+from packages.training.time_consistency import evaluate_time_consistency
 
 from scripts.train_observation import (
     resolve_device,
@@ -474,6 +475,8 @@ def main():
         "best_epoch": best_epoch,
         "best_val_loss": best_val,
         "test": test,
+        "algorithm": algorithm,
+        "time_consistency": evaluate_time_consistency(model, loaders["test"], device),
     }
 
     torch.save(

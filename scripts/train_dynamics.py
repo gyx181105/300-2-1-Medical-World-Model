@@ -44,6 +44,7 @@ from packages.training.dynamics_metrics import (
 from packages.training.io import save_json
 from packages.training.time_consistency import evaluate_time_consistency
 from packages.training.time_regularization import time_regularization
+from packages.training.clinical_loss import clinical_prediction_loss
 
 from scripts.train_observation import (
     resolve_device,
@@ -57,6 +58,7 @@ def train_epoch(
     optimizer,
     device,
     time_weight=0.0,
+    clinical_weight=0.0,
 ):
 
     model.train()
@@ -66,6 +68,7 @@ def train_epoch(
     batches = 0
     supervised_total = 0.0
     temporal_total = 0.0
+    clinical_total = 0.0
 
     for batch in loader:
 
@@ -82,7 +85,9 @@ def train_epoch(
 
         supervised = output["loss"]
         temporal = time_regularization(model, batch, output["states"]) if time_weight else supervised.new_zeros(())
-        loss = supervised + time_weight * temporal
+        clinical = clinical_prediction_loss(model, batch, output['states']) if clinical_weight else supervised.new_zeros(())
+        loss = supervised + time_weight * temporal + clinical_weight * clinical
+        clinical_total += clinical.item()
         supervised_total += supervised.item()
         temporal_total += temporal.item()
 
@@ -106,7 +111,7 @@ def train_epoch(
     if batches == 0:
         raise RuntimeError("训练集为空")
 
-    return total_loss / batches, supervised_total / batches, temporal_total / batches
+    return total_loss / batches, supervised_total / batches, temporal_total / batches, clinical_total / batches
 
 
 def main():
@@ -174,7 +179,10 @@ def main():
     parser.add_argument("--tau-days", type=float, default=30.0)
     parser.add_argument('--time-weight', type=float, default=0.0)
     parser.add_argument('--step-days', type=float, default=30.0)
+    parser.add_argument('--clinical-weight', type=float, default=0.0)
     args = parser.parse_args()
+    if not math.isfinite(args.clinical_weight) or args.clinical_weight < 0:
+        parser.error('clinical-weight must be finite and nonnegative')
     if not math.isfinite(args.time_weight) or args.time_weight < 0:
         parser.error('time-weight must be finite and nonnegative')
     algorithm = {"type": args.dynamics}
@@ -314,6 +322,7 @@ def main():
         "version": "0.3.0" if args.dynamics == "neural_ode" else ("0.1.0" if args.dynamics == "mlp" else "0.2.0"),
         "algorithm": algorithm,
         "time_weight": args.time_weight,
+        "clinical_weight": args.clinical_weight,
         "research_only": True,
         "data": str(args.data),
         "observation_checkpoint": str(
@@ -375,12 +384,13 @@ def main():
         args.epochs + 1,
     ):
 
-        train_loss, supervised_loss, temporal_loss = train_epoch(
+        train_loss, supervised_loss, temporal_loss, clinical_loss = train_epoch(
             model,
             loaders["train"],
             optimizer,
             device,
             args.time_weight,
+            args.clinical_weight,
         )
 
         val = evaluate_dynamics(
@@ -438,6 +448,7 @@ def main():
             "train_loss": train_loss,
             "train_supervised_loss": supervised_loss,
             "train_time_loss": temporal_loss,
+            "train_clinical_loss": clinical_loss,
             "val_loss": val_loss,
             "val_baseline_mse": val_baseline,
             "val_single_step_mse": val["mse"],
@@ -497,6 +508,7 @@ def main():
         "test": test,
         "algorithm": algorithm,
         "time_weight": args.time_weight,
+        "clinical_weight": args.clinical_weight,
         "time_consistency": evaluate_time_consistency(model, loaders["test"], device),
     }
 

@@ -19,6 +19,9 @@ const models = [
     name: "MWM-P",
     description: "Prediction Model · 预测模型",
   },
+  {name:"MWM-J",description:"Joint World Model · 联合训练"},
+  {name:"MWM-U",description:"Uncertainty Model · 概率预测"},
+  {name:"MWM-C",description:"Conformal Calibration · 患者级校准"},
 ]
 
 export default function OverviewPage() {
@@ -64,8 +67,8 @@ export default function OverviewPage() {
 
         <MetricCard
           label="Model Architecture"
-          value="3"
-          description="O / D / P"
+          value={models.length}
+          description="O / D / P / J / U / C"
         />
 
         <MetricCard
@@ -104,7 +107,7 @@ export default function OverviewPage() {
           const run =
             completed.find(r =>
               r.model === model.name &&
-              r.id === "mwm-o-v01"
+              r.id === model.name.toLowerCase()+"-v01"
             ) ??
             completed.find(r =>
               r.model === model.name
@@ -126,18 +129,17 @@ export default function OverviewPage() {
                 </span>
               </div>
 
+              <p className="text-xs muted mt-1">{run ? `${run.id} · ${run.version ?? "—"}` : "—"}</p>
               <p className="text-xs muted mt-2">
                 {model.description}
               </p>
 
               <div className="metric-value text-3xl mt-8">
-                {run?.test_mse == null
-                  ? "—"
-                  : run.test_mse.toFixed(4)}
+                {model.name === "MWM-C" ? (run?.patient_picp90 == null ? "—" : (run.patient_picp90*100).toFixed(2)+"%") : model.name === "MWM-U" ? (run?.test_nll?.toFixed(4) ?? "—") : (run?.test_mse?.toFixed(4) ?? "—")}
               </div>
 
               <p className="text-xs muted mt-1">
-                Test MSE
+                {model.name === "MWM-C" ? "90% Patient PICP · macro" : model.name === "MWM-U" ? "Test NLL" : "Test MSE"}
               </p>
             </section>
           )
@@ -177,7 +179,7 @@ export default function OverviewPage() {
             </div>
 
             <span className="muted">
-              Epoch {run.epoch}
+              {run.model === "MWM-C" ? "Calibration" : `Epoch ${run.epoch}`}
             </span>
 
             <span className={

@@ -1,6 +1,7 @@
 """Local research-only job manager. Run Studio with one worker, without reload.
 No shell commands, arbitrary paths, or PID-based recovery.
 """
+import hashlib
 import json
 import os
 import re
@@ -58,6 +59,44 @@ def save(job):
     tmp.replace(path)
 
 
+def fingerprint(path):
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def progress(job):
+    path = ARTIFACTS_DIR / job["id"] / "history.json"
+    epoch = 0
+    try:
+        history = json.loads(path.read_text(encoding="utf-8"))
+        if history:
+            epoch = int(history[-1]["epoch"])
+    except (OSError, ValueError, KeyError, TypeError, IndexError):
+        pass
+    return {**job, "epoch": epoch, "max_epochs": job["config"]["epochs"]}
+
+
+def verify_result(job):
+    out = ARTIFACTS_DIR / job["id"]
+    try:
+        config = json.loads((out / "config.json").read_text())
+        report = json.loads((out / "evaluation.json").read_text())
+        c = job["config"]
+        expected = {"type": c["algorithm"]}
+        if c["algorithm"] == "time_gated_residual":
+            expected.update(gate=c["gate"], tau_days=c["tau_days"])
+        return (config.get("algorithm") == report.get("algorithm") == expected
+                and all(config.get(k) == c[k] for k in
+                        ("epochs", "batch_size", "lr", "patience", "rollout_steps"))
+                and fingerprint(source(c["observation"]) / "best.pt") == job["source_sha256"]
+                and (out / "best.pt").is_file())
+    except (OSError, ValueError, KeyError, HTTPException):
+        return False
+
+
 def load(job_id):
     path = record_path(job_id)
     if not path.is_file():
@@ -71,10 +110,10 @@ def load(job_id):
             job["returncode"] = proc.returncode
             job["status"] = "stopped" if job["status"] == "stopping" else (
                 "completed" if proc.returncode == 0 and
-                (ARTIFACTS_DIR / job_id / "evaluation.json").is_file() else "failed")
+                verify_result(job) else "failed")
             PROCESSES.pop(job_id)
             save(job)
-    return job
+    return progress(job)
 
 
 @router.get("/registry")
@@ -119,10 +158,18 @@ def start(job_id: str):
                "--data", str(data), "--observation", str(obs), "--out", str(out)]
         for key, value in c.model_dump(exclude={"data", "observation"}).items():
             cmd.extend(["--" + ("dynamics" if key == "algorithm" else key.replace("_", "-")), str(value)])
+        job["source_sha256"] = fingerprint(obs / "best.pt")
         env = dict(os.environ, PYTHONPATH=str(PROJECT_ROOT))
-        with (ROOT / (job_id + ".log")).open("xb") as log:
-            proc = subprocess.Popen(cmd, cwd=PROJECT_ROOT, env=env, stdout=log,
-                                    stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
+        job["status"] = "running"
+        save(job)
+        try:
+            with (ROOT / (job_id + ".log")).open("xb") as log:
+                proc = subprocess.Popen(cmd, cwd=PROJECT_ROOT, env=env, stdout=log,
+                                        stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
+        except OSError as exc:
+            job["status"] = "failed"
+            save(job)
+            raise HTTPException(500, "Unable to start training") from exc
         PROCESSES[job_id] = proc
         job["status"] = "running"
         save(job)

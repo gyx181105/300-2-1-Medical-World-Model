@@ -136,6 +136,36 @@ def load(job_id):
     return progress(job)
 
 
+@router.get("/observations")
+def observations():
+    runs = []
+    for path in sorted(ARTIFACTS_DIR.glob("mwm-o-*")):
+        if path.is_symlink() or not path.is_dir():
+            continue
+        try:
+            config = json.loads((path / "config.json").read_text())
+            report = json.loads((path / "evaluation.json").read_text())
+            if config.get("model") == report.get("model") == "MWM-O" and (path / "best.pt").is_file():
+                runs.append({"id": path.name, "config": config, "report": report})
+        except (OSError, ValueError, AttributeError):
+            continue
+    return {"runs": runs}
+
+
+@router.get("/{job_id}/metrics")
+def metrics(job_id: str):
+    with LOCK:
+        job = load(job_id)
+        out = ARTIFACTS_DIR / job_id
+        result = {"job": job, "history": [], "report": None}
+        for key, filename in (("history", "history.json"), ("report", "evaluation.json")):
+            try:
+                result[key] = json.loads((out / filename).read_text())
+            except (OSError, ValueError):
+                pass
+        return result
+
+
 @router.get("/registry")
 def registry():
     return {"algorithms": ["mlp", "residual", "time_gated_residual", "neural_ode"],
@@ -237,8 +267,10 @@ def delete(job_id: str):
     """Remove a finished queue record, log, and local artifact directory."""
     with LOCK:
         job = load(job_id)
-        if job["status"] in ("running", "stopping"):
-            raise HTTPException(409, "Stop the job before deleting")
+        if job["status"] in ("running", "stopping", "unknown"):
+            raise HTTPException(409, "Stop or recover the job before deleting")
+        if any(j["config"].get("stage", "dynamics") == "dynamics" and j["config"].get("observation") == job_id for j in jobs()["jobs"]):
+            raise HTTPException(409, "Observation is referenced by a dynamics job")
         PROCESSES.pop(job_id, None)
         record = record_path(job_id)
         log_path = ROOT / (job_id + ".log")

@@ -1,3 +1,4 @@
+import RobustnessLab from "./RobustnessLab"
 import { useState } from "react"
 import { useQuery, useQueries } from "@tanstack/react-query"
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer } from "recharts"
@@ -107,7 +108,7 @@ function IndependentBenchmark(){
 }
 
 export default function BenchmarkPage() {
-  const [tab,setTab]=useState<"independent"|"probability"|"experiments">("independent")
+  const [tab,setTab]=useState<"independent"|"probability"|"experiments"|"robustness">("independent")
   const runs = useQuery({queryKey:["benchmark-runs"],queryFn:fetchRuns,refetchInterval:10000})
   const available = (runs.data ?? []).filter(r=>r.model==="MWM-P" && r.status==="completed")
   const [selection,setSelection] = useState<string[] | null>(null)
@@ -126,9 +127,10 @@ export default function BenchmarkPage() {
   const features = [...new Set(models.flatMap(m=>Object.keys(m.features)))]
   return <div className="space-y-5">
     <header><h1 className="text-2xl font-semibold tracking-tight">Benchmark Center</h1><p className="text-xs text-muted-foreground mt-1">MWM-P · Experiment comparison · Research only</p></header>
-    <div className="flex flex-wrap gap-2 border-b border-border pb-2">{(["independent","probability","experiments"] as const).map(t=><button key={t} onClick={()=>setTab(t)} className={"px-3 py-2 text-sm rounded-md "+(tab===t?"bg-muted font-semibold":"text-muted-foreground")}>{t==="independent"?"Independent":t==="probability"?"Probability":"Model Comparison"}</button>)}</div>
+    <div className="flex flex-wrap gap-2 border-b border-border pb-2">{(["independent","probability","robustness","experiments"] as const).map(t=><button key={t} onClick={()=>setTab(t)} className={"px-3 py-2 text-sm rounded-md "+(tab===t?"bg-muted font-semibold":"text-muted-foreground")}>{t==="independent"?"Independent":t==="probability"?"Probability":t==="robustness"?"Robustness Lab":"Model Comparison"}</button>)}</div>
     {tab==="independent"&&<IndependentBenchmark/>}
     {tab==="probability"&&<ProbabilityBenchmark/>}
+    {tab==="robustness"&&<RobustnessLab/>}
     {tab==="experiments"&&<>
     <section className="panel p-4 space-y-3"><h2 className="text-sm font-semibold">Experiments · Select up to 5</h2>
     {runs.isPending&&<p>Loading experiments…</p>}{runs.error&&<p role="alert">{String(runs.error)}</p>}

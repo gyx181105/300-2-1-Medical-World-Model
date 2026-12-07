@@ -10,7 +10,7 @@ async function request<T>(path:string, body?:unknown):Promise<T> {
 }
 export default function AlgorithmJobs() {
   const client = useQueryClient()
-  const [config,setConfig] = useState({algorithm:"mlp",gate:"exponential",tau_days:30,time_weight:0,epochs:100,batch_size:32,lr:0.001,patience:15,rollout_steps:3,device:"auto",data:"msp-v01",observation:"mwm-o-v01"})
+  const [config,setConfig] = useState({algorithm:"mlp",gate:"exponential",tau_days:30,step_days:30,time_weight:0,epochs:100,batch_size:32,lr:0.001,patience:15,rollout_steps:3,device:"auto",data:"msp-v01",observation:"mwm-o-v01"})
   const [selected,setSelected] = useState("")
   const [busy,setBusy] = useState(false)
   const [error,setError] = useState("")
@@ -36,6 +36,7 @@ export default function AlgorithmJobs() {
         <label className="text-xs">Device<select className="control w-full" value={config.device} onChange={e=>setConfig({...config,device:e.target.value})}>{["auto","cpu","mps","cuda"].map(v=><option key={v}>{v}</option>)}</select></label>
         {(["data","observation"] as const).map(k=><label key={k} className="text-xs">{k}<input required className="control w-full" value={config[k]} onChange={e=>setConfig({...config,[k]:e.target.value})}/></label>)}
         {(["epochs","batch_size","lr","patience","rollout_steps","tau_days"] as const).filter(k=>k!=="tau_days"||config.algorithm==="time_gated_residual").map(k=><label key={k} className="text-xs">{k}<input required type="number" min={k==="lr"?0.00000001:1} step={k==="lr"||k==="tau_days"?"any":1} className="control w-full" value={config[k]} onChange={e=>setConfig({...config,[k]:Number(e.target.value)})}/></label>)}
+        {config.algorithm==="neural_ode"&&<label className="text-xs">RK4 maximum step (days)<input required type="number" min={0.01} max={3650} step="any" className="control w-full" value={config.step_days} onChange={e=>setConfig({...config,step_days:Number(e.target.value)})}/></label>}
         <label className="text-xs">Time consistency weight (λ)<input required type="number" min={0} step="any" className="control w-full" value={config.time_weight} onChange={e=>setConfig({...config,time_weight:Number(e.target.value)})}/><span className="muted">0 = disabled; try 0.01, 0.1, 1</span></label>
       </div>
       <button disabled={busy||!registry.data} className="border rounded px-4 py-2 text-sm" type="submit">Create experiment</button>

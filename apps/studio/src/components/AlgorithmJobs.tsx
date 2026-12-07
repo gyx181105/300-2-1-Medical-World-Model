@@ -1,51 +1,645 @@
-import { useState } from "react"
+import { useEffect, useRef, useState, type ReactNode } from "react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 
 const base = "/api/v1/algorithm-jobs"
-type Job = {id:string; status:string; epoch?:number; max_epochs?:number; config:Record<string,unknown>}
-async function request<T>(path:string, body?:unknown):Promise<T> {
-  const res = await fetch(base+path, body === undefined ? {cache:"no-store"} : {method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)})
+
+type Job = {
+  id: string
+  status: string
+  epoch?: number
+  max_epochs?: number
+  config: Record<string, unknown>
+}
+
+async function request<T>(
+  path: string,
+  body?: unknown,
+  method?: "POST" | "DELETE",
+): Promise<T> {
+  const res = await fetch(
+    base + path,
+    method === "DELETE"
+      ? { method: "DELETE", cache: "no-store" }
+      : body === undefined
+        ? { cache: "no-store" }
+        : {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(body),
+          },
+  )
   if (!res.ok) throw new Error(await res.text())
   return res.json() as Promise<T>
 }
+
+const statusClass: Record<string, string> = {
+  created: "bg-muted text-muted-foreground",
+  running: "bg-amber-500/15 text-amber-700 dark:text-amber-400",
+  stopping: "bg-amber-500/15 text-amber-700 dark:text-amber-400",
+  completed: "bg-emerald-500/15 text-emerald-700 dark:text-emerald-400",
+  failed: "bg-red-500/15 text-red-600 dark:text-red-400",
+  unknown: "bg-muted text-muted-foreground",
+}
+
+function shortId(id: string) {
+  const parts = id.split("-")
+  return parts.length > 1 ? parts.at(-1)!.slice(0, 12) : id.slice(0, 12)
+}
+
+function Field({
+  label,
+  hint,
+  children,
+}: {
+  label: string
+  hint?: string
+  children: ReactNode
+}) {
+  return (
+    <label className="grid gap-1.5 text-xs">
+      <span className="font-medium text-foreground/80">{label}</span>
+      {children}
+      {hint ? <span className="muted leading-snug">{hint}</span> : null}
+    </label>
+  )
+}
+
 export default function AlgorithmJobs() {
   const client = useQueryClient()
-  const [config,setConfig] = useState({stage:"dynamics",encoder:"gru",decoder:"mlp",mask_ratio:0.2,algorithm:"mlp",gate:"exponential",tau_days:30,step_days:30,time_weight:0,clinical_weight:0,epochs:100,batch_size:32,lr:0.001,patience:15,rollout_steps:3,device:"auto",data:"msp-v01",observation:"mwm-o-v01"})
-  const [selected,setSelected] = useState("")
-  const [busy,setBusy] = useState(false)
-  const [error,setError] = useState("")
-  const registry = useQuery({queryKey:["algorithm-registry"],queryFn:()=>request<{algorithms:string[];gates:string[];encoders:string[];decoders:string[]}>("/registry")})
-  const jobs = useQuery({queryKey:["algorithm-jobs"],queryFn:()=>request<{jobs:Job[]}>(""),refetchInterval:2000})
-  const log = useQuery({queryKey:["algorithm-log",selected],queryFn:()=>request<{job:Job;log:string}>("/"+selected+"/log"),enabled:!!selected,refetchInterval:2000})
-  async function action(path:string, body:unknown) {
-    setBusy(true);setError("")
+  const [config, setConfig] = useState({
+    stage: "dynamics",
+    encoder: "gru",
+    decoder: "mlp",
+    mask_ratio: 0.2,
+    algorithm: "mlp",
+    gate: "exponential",
+    tau_days: 30,
+    step_days: 30,
+    time_weight: 0,
+    clinical_weight: 0,
+    epochs: 100,
+    batch_size: 32,
+    lr: 0.001,
+    patience: 15,
+    rollout_steps: 3,
+    device: "auto",
+    data: "msp-v01",
+    observation: "mwm-o-v01",
+  })
+  const [selected, setSelected] = useState("")
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState("")
+  const [advanced, setAdvanced] = useState(false)
+  const logRef = useRef<HTMLPreElement>(null)
+
+  const registry = useQuery({
+    queryKey: ["algorithm-registry"],
+    queryFn: () =>
+      request<{
+        algorithms: string[]
+        gates: string[]
+        encoders: string[]
+        decoders: string[]
+      }>("/registry"),
+  })
+  const jobs = useQuery({
+    queryKey: ["algorithm-jobs"],
+    queryFn: () => request<{ jobs: Job[] }>(""),
+    refetchInterval: 2000,
+  })
+  const log = useQuery({
+    queryKey: ["algorithm-log", selected],
+    queryFn: () => request<{ job: Job; log: string }>("/" + selected + "/log"),
+    enabled: !!selected,
+    refetchInterval: 2000,
+  })
+
+  useEffect(() => {
+    if (!selected && jobs.data?.jobs[0]) setSelected(jobs.data.jobs[0].id)
+  }, [jobs.data, selected])
+
+  useEffect(() => {
+    const el = logRef.current
+    if (!el) return
+    el.scrollTop = el.scrollHeight
+  }, [log.data?.log])
+
+  async function action(path: string, body: unknown) {
+    setBusy(true)
+    setError("")
     try {
-      const job = await request<Job>(path,body)
+      const job = await request<Job>(path, body)
       setSelected(job.id)
-      await client.invalidateQueries({queryKey:["algorithm-jobs"]})
-      await client.invalidateQueries({queryKey:["algorithm-log"]})
-    } catch(e) {setError(String(e))} finally {setBusy(false)}
+      await client.invalidateQueries({ queryKey: ["algorithm-jobs"] })
+      await client.invalidateQueries({ queryKey: ["algorithm-log"] })
+    } catch (e) {
+      setError(String(e))
+    } finally {
+      setBusy(false)
+    }
   }
-  return <section className="panel p-4 space-y-4">
-    <h2 className="font-semibold">Create model experiment</h2>
-    <p className="text-xs muted">Local single-worker training. One active job at a time. Source IDs refer to directories under artifacts.</p>
-    <form className="space-y-3" onSubmit={e=>{e.preventDefault();void action("",config)}}>
-      <div className="grid gap-3 md:grid-cols-3">
-        <label className="text-xs">Training stage<select className="control w-full" value={config.stage} onChange={e=>setConfig({...config,stage:e.target.value})}><option value="observation">Observation</option><option value="dynamics">Dynamics</option></select></label>
-        {config.stage==="observation"&&<>{(["encoder","decoder"] as const).map(k=><label key={k} className="text-xs">{k}<select className="control w-full" value={config[k]} onChange={e=>setConfig({...config,[k]:e.target.value})}>{(k==="encoder"?registry.data?.encoders:registry.data?.decoders)?.map(v=><option key={v}>{v}</option>)}</select></label>)}<label className="text-xs">Mask ratio<input required type="number" min={0.001} max={0.999} step="any" className="control w-full" value={config.mask_ratio} onChange={e=>setConfig({...config,mask_ratio:Number(e.target.value)})}/></label></>}
-        {config.stage==="dynamics"&&<label className="text-xs">Algorithm<select className="control w-full" value={config.algorithm} onChange={e=>setConfig({...config,algorithm:e.target.value})}>{registry.data?.algorithms.map(v=><option key={v}>{v}</option>)}</select></label>}
-        {config.stage==="dynamics"&&config.algorithm==="time_gated_residual"&&<label className="text-xs">Time gate<select className="control w-full" value={config.gate} onChange={e=>setConfig({...config,gate:e.target.value})}>{registry.data?.gates.map(v=><option key={v}>{v}</option>)}</select></label>}
-        <label className="text-xs">Device<select className="control w-full" value={config.device} onChange={e=>setConfig({...config,device:e.target.value})}>{["auto","cpu","mps","cuda"].map(v=><option key={v}>{v}</option>)}</select></label>
-        {(["data","observation"] as const).filter(k=>k==="data"||config.stage==="dynamics").map(k=><label key={k} className="text-xs">{k}<input required className="control w-full" value={config[k]} onChange={e=>setConfig({...config,[k]:e.target.value})}/></label>)}
-        {(["epochs","batch_size","lr","patience","rollout_steps","tau_days"] as const).filter(k=>(k!=="rollout_steps"||config.stage==="dynamics")&&(k!=="tau_days"||(config.stage==="dynamics"&&config.algorithm==="time_gated_residual"))).map(k=><label key={k} className="text-xs">{k}<input required type="number" min={k==="lr"?0.00000001:1} step={k==="lr"||k==="tau_days"?"any":1} className="control w-full" value={config[k]} onChange={e=>setConfig({...config,[k]:Number(e.target.value)})}/></label>)}
-        {config.stage==="dynamics"&&config.algorithm==="neural_ode"&&<label className="text-xs">RK4 maximum step (days)<input required type="number" min={0.01} max={3650} step="any" className="control w-full" value={config.step_days} onChange={e=>setConfig({...config,step_days:Number(e.target.value)})}/></label>}
-        {config.stage==="dynamics"&&<><label className="text-xs">Time consistency weight (λ)<input required type="number" min={0} step="any" className="control w-full" value={config.time_weight} onChange={e=>setConfig({...config,time_weight:Number(e.target.value)})}/><span className="muted">0 = disabled; try 0.01, 0.1, 1</span></label>
-        <label className="text-xs">Clinical prediction weight (λ)<input required type="number" min={0} step="any" className="control w-full" value={config.clinical_weight} onChange={e=>setConfig({...config,clinical_weight:Number(e.target.value)})}/><span className="muted">0 = disabled</span></label></>}
-      </div>
-      <button disabled={busy||!registry.data} className="border rounded px-4 py-2 text-sm" type="submit">Create experiment</button>
-    </form>
-    {(error||registry.error||jobs.error||log.error)&&<p role="alert" className="text-sm text-red-500 break-all">{error||String(registry.error||jobs.error||log.error)}</p>}
-    <div className="overflow-x-auto"><table className="w-full text-xs text-left"><thead><tr><th>Experiment</th><th>Status</th><th>Epoch progress</th><th>Algorithm</th><th>Time λ</th><th>Clinical λ</th><th>Actions</th></tr></thead><tbody>{jobs.data?.jobs.map(j=><tr key={j.id} className="border-t border-border"><td className="py-2"><button className="underline" onClick={()=>setSelected(j.id)}>{j.id}</button></td><td>{j.status}</td><td className="min-w-32"><progress className="w-24 accent-red-600" value={j.epoch??0} max={j.max_epochs??1}/><span className="ml-2">{j.epoch??0}/{j.max_epochs??"—"}</span></td><td>{j.config.stage==="observation"?`${j.config.encoder} / ${j.config.decoder}`:String(j.config.algorithm)}</td><td>{j.config.stage==="observation"?"—":String(j.config.time_weight??0)}</td><td>{j.config.stage==="observation"?"—":String(j.config.clinical_weight??0)}</td><td>{j.status==="created"&&<button disabled={busy} className="border rounded px-2" onClick={()=>void action("/"+j.id+"/start",{})}>Start</button>}{j.status==="running"&&<button disabled={busy} className="border rounded px-2" onClick={()=>void action("/"+j.id+"/stop",{})}>Stop</button>}</td></tr>)}</tbody></table></div>
-    {selected&&<div><h3 className="text-xs font-semibold mb-2">Live log · {selected}</h3><pre className="max-h-80 overflow-auto whitespace-pre-wrap text-xs bg-muted p-3">{log.data?.log||"No output yet"}</pre></div>}
-  </section>
+
+  async function remove(jobId: string) {
+    if (!window.confirm(`Delete job ${shortId(jobId)} and its local artifacts?`))
+      return
+    setBusy(true)
+    setError("")
+    try {
+      await request<{ id: string; deleted: boolean }>("/" + jobId, undefined, "DELETE")
+      if (selected === jobId) setSelected("")
+      await client.invalidateQueries({ queryKey: ["algorithm-jobs"] })
+      await client.invalidateQueries({ queryKey: ["algorithm-log"] })
+      await client.invalidateQueries({ queryKey: ["dynamics-experiments"] })
+    } catch (e) {
+      setError(String(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const dynamics = config.stage === "dynamics"
+  const gated = dynamics && config.algorithm === "time_gated_residual"
+  const ode = dynamics && config.algorithm === "neural_ode"
+  const active = jobs.data?.jobs.find((j) => j.status === "running")
+
+  return (
+    <div className="flex flex-col gap-4">
+      <section className="panel min-w-0 p-5 space-y-5">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h2 className="font-semibold">New experiment</h2>
+            <p className="mt-1 text-xs muted">
+              Local single-worker · one active job · artifact IDs under{" "}
+              <code className="text-[11px]">artifacts/</code>
+            </p>
+          </div>
+          {active ? (
+            <span className="rounded-full bg-amber-500/15 px-2.5 py-1 text-[11px] font-medium text-amber-700 dark:text-amber-400">
+              Running · {shortId(active.id)}
+            </span>
+          ) : null}
+        </div>
+
+        <form
+          className="space-y-5"
+          onSubmit={(e) => {
+            e.preventDefault()
+            void action("", config)
+          }}
+        >
+          <div className="space-y-3">
+            <div className="text-[11px] font-semibold tracking-wide muted">
+              MODEL
+            </div>
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+              <Field label="Training stage">
+                <select
+                  className="control w-full"
+                  value={config.stage}
+                  onChange={(e) =>
+                    setConfig({ ...config, stage: e.target.value })
+                  }
+                >
+                  <option value="observation">Observation</option>
+                  <option value="dynamics">Dynamics</option>
+                </select>
+              </Field>
+
+              {config.stage === "observation" ? (
+                <>
+                  <Field label="Encoder">
+                    <select
+                      className="control w-full"
+                      value={config.encoder}
+                      onChange={(e) =>
+                        setConfig({ ...config, encoder: e.target.value })
+                      }
+                    >
+                      {registry.data?.encoders.map((v) => (
+                        <option key={v}>{v}</option>
+                      ))}
+                    </select>
+                  </Field>
+                  <Field label="Decoder">
+                    <select
+                      className="control w-full"
+                      value={config.decoder}
+                      onChange={(e) =>
+                        setConfig({ ...config, decoder: e.target.value })
+                      }
+                    >
+                      {registry.data?.decoders.map((v) => (
+                        <option key={v}>{v}</option>
+                      ))}
+                    </select>
+                  </Field>
+                  <Field label="Mask ratio">
+                    <input
+                      required
+                      type="number"
+                      min={0.001}
+                      max={0.999}
+                      step="any"
+                      className="control w-full"
+                      value={config.mask_ratio}
+                      onChange={(e) =>
+                        setConfig({
+                          ...config,
+                          mask_ratio: Number(e.target.value),
+                        })
+                      }
+                    />
+                  </Field>
+                </>
+              ) : (
+                <Field label="Algorithm">
+                  <select
+                    className="control w-full"
+                    value={config.algorithm}
+                    onChange={(e) =>
+                      setConfig({ ...config, algorithm: e.target.value })
+                    }
+                  >
+                    {registry.data?.algorithms.map((v) => (
+                      <option key={v}>{v}</option>
+                    ))}
+                  </select>
+                </Field>
+              )}
+
+              {gated ? (
+                <Field label="Time gate">
+                  <select
+                    className="control w-full"
+                    value={config.gate}
+                    onChange={(e) =>
+                      setConfig({ ...config, gate: e.target.value })
+                    }
+                  >
+                    {registry.data?.gates.map((v) => (
+                      <option key={v}>{v}</option>
+                    ))}
+                  </select>
+                </Field>
+              ) : null}
+
+              <Field label="Device">
+                <select
+                  className="control w-full"
+                  value={config.device}
+                  onChange={(e) =>
+                    setConfig({ ...config, device: e.target.value })
+                  }
+                >
+                  {["auto", "cpu", "mps", "cuda"].map((v) => (
+                    <option key={v}>{v}</option>
+                  ))}
+                </select>
+              </Field>
+            </div>
+          </div>
+
+          <div className="space-y-3">
+            <div className="text-[11px] font-semibold tracking-wide muted">
+              DATA
+            </div>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <Field label="Dataset" hint="Directory name under artifacts/">
+                <input
+                  required
+                  className="control w-full"
+                  value={config.data}
+                  onChange={(e) =>
+                    setConfig({ ...config, data: e.target.value })
+                  }
+                />
+              </Field>
+              {dynamics ? (
+                <Field
+                  label="Observation checkpoint"
+                  hint="Frozen MWM-O run id"
+                >
+                  <input
+                    required
+                    className="control w-full"
+                    value={config.observation}
+                    onChange={(e) =>
+                      setConfig({ ...config, observation: e.target.value })
+                    }
+                  />
+                </Field>
+              ) : null}
+            </div>
+          </div>
+
+          <div className="space-y-3">
+            <div className="flex items-center justify-between gap-3">
+              <div className="text-[11px] font-semibold tracking-wide muted">
+                TRAINING
+              </div>
+              <button
+                type="button"
+                className="text-[11px] muted underline-offset-2 hover:underline"
+                onClick={() => setAdvanced((v) => !v)}
+              >
+                {advanced ? "Hide advanced" : "Show advanced"}
+              </button>
+            </div>
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+              {(
+                [
+                  ["epochs", "Epochs"],
+                  ["batch_size", "Batch size"],
+                  ["lr", "Learning rate"],
+                  ["patience", "Patience"],
+                ] as const
+              ).map(([key, label]) => (
+                <Field key={key} label={label}>
+                  <input
+                    required
+                    type="number"
+                    min={key === "lr" ? 0.00000001 : 1}
+                    step={key === "lr" ? "any" : 1}
+                    className="control w-full"
+                    value={config[key]}
+                    onChange={(e) =>
+                      setConfig({
+                        ...config,
+                        [key]: Number(e.target.value),
+                      })
+                    }
+                  />
+                </Field>
+              ))}
+            </div>
+
+            {advanced ? (
+              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 rounded-md border border-border/70 bg-muted/40 p-3">
+                {dynamics ? (
+                  <Field label="Rollout steps">
+                    <input
+                      required
+                      type="number"
+                      min={1}
+                      className="control w-full"
+                      value={config.rollout_steps}
+                      onChange={(e) =>
+                        setConfig({
+                          ...config,
+                          rollout_steps: Number(e.target.value),
+                        })
+                      }
+                    />
+                  </Field>
+                ) : null}
+                {gated ? (
+                  <Field label="τ (days)">
+                    <input
+                      required
+                      type="number"
+                      min={1}
+                      step="any"
+                      className="control w-full"
+                      value={config.tau_days}
+                      onChange={(e) =>
+                        setConfig({
+                          ...config,
+                          tau_days: Number(e.target.value),
+                        })
+                      }
+                    />
+                  </Field>
+                ) : null}
+                {ode ? (
+                  <Field label="RK4 max step (days)">
+                    <input
+                      required
+                      type="number"
+                      min={0.01}
+                      max={3650}
+                      step="any"
+                      className="control w-full"
+                      value={config.step_days}
+                      onChange={(e) =>
+                        setConfig({
+                          ...config,
+                          step_days: Number(e.target.value),
+                        })
+                      }
+                    />
+                  </Field>
+                ) : null}
+                {dynamics ? (
+                  <>
+                    <Field
+                      label="Time consistency λ"
+                      hint="0 = off · try 0.01 / 0.1 / 1"
+                    >
+                      <input
+                        required
+                        type="number"
+                        min={0}
+                        step="any"
+                        className="control w-full"
+                        value={config.time_weight}
+                        onChange={(e) =>
+                          setConfig({
+                            ...config,
+                            time_weight: Number(e.target.value),
+                          })
+                        }
+                      />
+                    </Field>
+                    <Field label="Clinical prediction λ" hint="0 = off">
+                      <input
+                        required
+                        type="number"
+                        min={0}
+                        step="any"
+                        className="control w-full"
+                        value={config.clinical_weight}
+                        onChange={(e) =>
+                          setConfig({
+                            ...config,
+                            clinical_weight: Number(e.target.value),
+                          })
+                        }
+                      />
+                    </Field>
+                  </>
+                ) : null}
+              </div>
+            ) : null}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3 pt-1">
+            <button
+              disabled={busy || !registry.data}
+              className="rounded-md bg-foreground px-4 py-2 text-sm font-medium text-background disabled:opacity-50"
+              type="submit"
+            >
+              Create experiment
+            </button>
+            <span className="text-xs muted">
+              Then press Start on the new row
+            </span>
+          </div>
+        </form>
+
+        {(error || registry.error || jobs.error || log.error) && (
+          <p role="alert" className="text-sm text-red-500 break-all">
+            {error || String(registry.error || jobs.error || log.error)}
+          </p>
+        )}
+      </section>
+
+      <section className="panel flex min-w-0 flex-col overflow-hidden">
+        <div className="border-b border-border px-5 py-4">
+          <h2 className="font-semibold">Queue</h2>
+          <p className="mt-1 text-xs muted">
+            {jobs.data?.jobs.length ?? 0} jobs · select a row for live log
+          </p>
+        </div>
+
+        <div className="max-h-[22rem] overflow-auto">
+          {!jobs.data?.jobs.length ? (
+            <p className="p-5 text-sm muted">No jobs yet.</p>
+          ) : (
+            <table className="w-full text-xs text-left">
+              <thead className="sticky top-0 bg-card">
+                <tr className="text-muted-foreground">
+                  <th className="px-4 py-2 font-medium">Job</th>
+                  <th className="px-2 py-2 font-medium">Status</th>
+                  <th className="px-2 py-2 font-medium">Progress</th>
+                  <th className="px-2 py-2 font-medium">Model</th>
+                  <th className="px-4 py-2 font-medium text-right">Action</th>
+                </tr>
+              </thead>
+              <tbody>
+                {jobs.data.jobs.map((j) => {
+                  const model =
+                    j.config.stage === "observation"
+                      ? `${j.config.encoder} / ${j.config.decoder}`
+                      : String(j.config.algorithm)
+                  return (
+                    <tr
+                      key={j.id}
+                      className={
+                        "border-t border-border cursor-pointer transition-colors " +
+                        (selected === j.id
+                          ? "bg-muted/70"
+                          : "hover:bg-muted/40")
+                      }
+                      onClick={() => setSelected(j.id)}
+                    >
+                      <td className="px-4 py-2.5">
+                        <div className="font-medium tabular-nums">
+                          {shortId(j.id)}
+                        </div>
+                        <div className="mt-0.5 max-w-[18rem] truncate muted">
+                          {j.id}
+                        </div>
+                      </td>
+                      <td className="px-2 py-2.5">
+                        <span
+                          className={
+                            "inline-flex rounded-full px-2 py-0.5 text-[11px] font-medium " +
+                            (statusClass[j.status] ?? statusClass.unknown)
+                          }
+                        >
+                          {j.status}
+                        </span>
+                      </td>
+                      <td className="min-w-28 px-2 py-2.5">
+                        <div className="flex items-center gap-2">
+                          <progress
+                            className="h-1.5 w-20 overflow-hidden rounded-full accent-red-600"
+                            value={j.epoch ?? 0}
+                            max={j.max_epochs ?? 1}
+                          />
+                          <span className="tabular-nums muted">
+                            {j.epoch ?? 0}/{j.max_epochs ?? "—"}
+                          </span>
+                        </div>
+                      </td>
+                      <td className="px-2 py-2.5">
+                        <div>{model}</div>
+                        {j.config.stage !== "observation" ? (
+                          <div className="mt-0.5 muted">
+                            λt {String(j.config.time_weight ?? 0)} · λc{" "}
+                            {String(j.config.clinical_weight ?? 0)}
+                          </div>
+                        ) : null}
+                      </td>
+                      <td className="px-4 py-2.5 text-right">
+                        <div className="inline-flex items-center justify-end gap-1.5">
+                          {j.status === "created" ? (
+                            <button
+                              disabled={busy}
+                              className="rounded border border-border px-2.5 py-1 hover:bg-muted"
+                              onClick={(e) => {
+                                e.stopPropagation()
+                                void action("/" + j.id + "/start", {})
+                              }}
+                            >
+                              Start
+                            </button>
+                          ) : null}
+                          {j.status === "running" ? (
+                            <button
+                              disabled={busy}
+                              className="rounded border border-border px-2.5 py-1 hover:bg-muted"
+                              onClick={(e) => {
+                                e.stopPropagation()
+                                void action("/" + j.id + "/stop", {})
+                              }}
+                            >
+                              Stop
+                            </button>
+                          ) : null}
+                          {j.status !== "running" && j.status !== "stopping" ? (
+                            <button
+                              disabled={busy}
+                              className="rounded border border-red-500/40 px-2.5 py-1 text-red-600 hover:bg-red-500/10 dark:text-red-400"
+                              onClick={(e) => {
+                                e.stopPropagation()
+                                void remove(j.id)
+                              }}
+                            >
+                              Delete
+                            </button>
+                          ) : null}
+                        </div>
+                      </td>
+                    </tr>
+                  )
+                })}
+              </tbody>
+            </table>
+          )}
+        </div>
+      </section>
+
+      <section className="panel flex min-h-[16rem] flex-col overflow-hidden">
+        <div className="flex items-center justify-between gap-3 border-b border-border px-5 py-3">
+          <h2 className="text-sm font-semibold">
+            Live log
+            {selected ? (
+              <span className="ml-2 font-normal muted">
+                · {shortId(selected)}
+              </span>
+            ) : null}
+          </h2>
+        </div>
+        <pre
+          ref={logRef}
+          className="max-h-[28rem] min-h-[14rem] flex-1 overflow-auto whitespace-pre-wrap p-4 text-[11px] leading-relaxed"
+        >
+          {selected
+            ? log.data?.log || "Waiting for output…"
+            : "Select a job in Queue to view its log."}
+        </pre>
+      </section>
+    </div>
+  )
 }

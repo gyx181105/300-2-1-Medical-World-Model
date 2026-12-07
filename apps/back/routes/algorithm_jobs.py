@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import threading
@@ -229,3 +230,24 @@ def log(job_id: str):
                 f.seek(max(0, path.stat().st_size - 65536))
                 tail = f.read(65536).decode("utf-8", errors="replace")
         return {"job": job, "log": tail}
+
+
+@router.delete("/{job_id}")
+def delete(job_id: str):
+    """Remove a finished queue record, log, and local artifact directory."""
+    with LOCK:
+        job = load(job_id)
+        if job["status"] in ("running", "stopping"):
+            raise HTTPException(409, "Stop the job before deleting")
+        PROCESSES.pop(job_id, None)
+        record = record_path(job_id)
+        log_path = ROOT / (job_id + ".log")
+        out = ARTIFACTS_DIR / job_id
+        try:
+            record.unlink(missing_ok=True)
+            log_path.unlink(missing_ok=True)
+            if out.is_dir() and not out.is_symlink() and out.resolve().parent == ARTIFACTS_DIR.resolve():
+                shutil.rmtree(out)
+        except OSError as exc:
+            raise HTTPException(500, "Unable to delete job files") from exc
+        return {"id": job_id, "deleted": True}

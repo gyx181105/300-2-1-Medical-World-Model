@@ -37,6 +37,12 @@ def test_job_lifecycle(tmp_path, monkeypatch):
     assert client.post(f"{base}/{jid}/stop").status_code == 200
     assert client.get(f"{base}/{jid}/log").json()["job"]["status"] == "stopped"
     assert client.post(f"{base}/{jid}/start").status_code == 409
+    assert client.delete(f"{base}/{jid}").status_code == 200
+    assert not (tmp_path / ".algorithm-jobs" / (jid + ".json")).exists()
+    assert not out.exists()
+    assert client.get(f"{base}/{jid}/log").status_code == 404
+    created = client.post(base, json={}).json()["id"]
+    assert client.delete(f"{base}/{created}").status_code == 200
 
 
 def test_result_verification(tmp_path, monkeypatch):

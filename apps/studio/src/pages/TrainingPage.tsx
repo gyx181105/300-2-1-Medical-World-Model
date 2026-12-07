@@ -70,7 +70,7 @@ export default function TrainingPage({
     refetchInterval: 3000,
   })
 
-  const runs = runsQuery.data ?? []
+  const runs = (runsQuery.data ?? []).filter(r => r.model !== "MWM-C")
 
   // 优先展示正式实验，而不是 smoke test。
   const runId =
@@ -99,6 +99,7 @@ export default function TrainingPage({
   const detail = detailQuery.data
   const evaluation = detail?.evaluation
   const history = historyQuery.data ?? []
+  const overall = evaluation?.test?.overall
 
   const error =
     runsQuery.error ||
@@ -211,7 +212,14 @@ export default function TrainingPage({
 
           </div>
 
-          <div className="grid grid-cols-2 xl:grid-cols-6 gap-3">
+          {detail.model === "MWM-U" ? <div className="grid grid-cols-2 xl:grid-cols-6 gap-3">
+            <MetricCard label="Best Epoch" value={detail.best_epoch ?? "—"} />
+            <MetricCard label="Validation NLL" value={fmt(evaluation?.best_val_loss ?? detail.val_loss)} />
+            <MetricCard label="Test NLL" value={fmt(overall?.nll)} />
+            <MetricCard label="Test CRPS" value={fmt(overall?.crps)} />
+            <MetricCard label="90% Window PICP" value={overall?.intervals?.["90"]?.picp == null ? "—" : (overall.intervals["90"].picp*100).toFixed(2)+"%"} />
+            <MetricCard label="90% MPIW" value={fmt(overall?.intervals?.["90"]?.mpiw)} />
+          </div> : <div className="grid grid-cols-2 xl:grid-cols-6 gap-3">
 
             <MetricCard
               label="Best Epoch"
@@ -256,7 +264,7 @@ export default function TrainingPage({
               }
             />
 
-          </div>
+          </div>}
 
           {evaluationOnly ? (
 
@@ -292,6 +300,7 @@ export default function TrainingPage({
               {tab === "Training Curve" && (
                 detail.model === "MWM-J" ? <JointTrainingMonitor history={history} config={detail.config} /> : <LossChart
                   history={history}
+                  probabilistic={detail.model === "MWM-U"}
                   bestEpoch={detail.best_epoch}
                 />
               )}

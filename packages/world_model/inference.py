@@ -69,7 +69,9 @@ class WorldModelService:
             weights_only=True,
         )
 
-        config = checkpoint["config"]
+        run_config = checkpoint["config"]
+        probabilistic = run_config["model"] == "MWM-U"
+        config = run_config["world_model_config"] if probabilistic else run_config
 
         if config["model"] not in ("MWM-P", "MWM-J"):
             raise ValueError("需要 MWM-P 或 MWM-J 完整模型权重")
@@ -84,7 +86,7 @@ class WorldModelService:
 
         self.device = torch.device(device)
 
-        self.config = config
+        self.config = run_config
 
         self.normalizer = (
             FeatureNormalizer.from_state_dict(
@@ -93,6 +95,8 @@ class WorldModelService:
         )
 
         state = checkpoint["model_state"]
+        if probabilistic:
+            state = {k.removeprefix("world_model."): v for k, v in state.items() if k.startswith("world_model.")}
 
         d_config = config["dynamics_config"]
 
@@ -142,6 +146,16 @@ class WorldModelService:
             state,
             strict=True,
         )
+
+        if probabilistic:
+            from packages.world_model.uncertainty_model import UncertaintyModel
+            self.model = UncertaintyModel(
+                self.model,
+                hidden_dim=run_config["variance_hidden_dim"],
+                max_horizon=run_config["max_horizon"],
+                min_variance=run_config["min_variance"],
+            )
+            self.model.load_state_dict(checkpoint["model_state"], strict=True)
 
         self.model.to(self.device)
 
@@ -459,6 +473,22 @@ class WorldModelService:
                 "latent": latent[step].tolist(),
             })
 
+        if "variance" in output:
+            from packages.world_model.prediction_interval import gaussian_interval, inverse_interval
+            for level in (0.80, 0.90, 0.95):
+                bounds = inverse_interval(
+                    gaussian_interval(output["mean"].cpu(), output["variance"].cpu(), level),
+                    self.normalizer,
+                )
+                for step, item in enumerate(predictions):
+                    item.setdefault("intervals", {})[str(round(level * 100))] = {
+                        key: {
+                            "lower": float(bounds["lower"][0, step, index]),
+                            "upper": float(bounds["upper"][0, step, index]),
+                        }
+                        for index, key in enumerate(CLINICAL_FEATURE_KEYS)
+                    }
+
         patient = self.get_patient(
             patient_id
         )
@@ -500,6 +530,7 @@ class WorldModelService:
             "actual": actual,
             "initial_latent": initial.tolist(),
             "predictions": predictions,
+            "calibrated": False if "variance" in output else None,
             "warning": (
                 "合成数据科研预测，"
                 "不代表真实临床治疗效果。"

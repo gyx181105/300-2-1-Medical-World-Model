@@ -17,19 +17,21 @@ import {
     
     interface Props {
       history: HistoryPoint[]
+      probabilistic?: boolean
       bestEpoch?: number | null
     }
     
     export default function LossChart({
       history,
       bestEpoch,
+      probabilistic = false,
     }: Props) {
     
       return (
         <section className="panel p-5">
     
           <h2 className="text-sm font-semibold">
-            Training & Validation Loss
+            {probabilistic ? "Training & Validation NLL" : "Training & Validation Loss"}
           </h2>
     
           <p className="text-xs muted mt-1 mb-5">
@@ -81,9 +83,9 @@ import {
                 />
     
                 <Line
-                  name="Train Loss"
+                  name={probabilistic ? "Train NLL" : "Train Loss"}
                   type="linear"
-                  dataKey="train_loss"
+                  dataKey={probabilistic ? "train_nll" : "train_loss"}
                   stroke="#71717a"
                   strokeWidth={1.8}
                   dot={false}
@@ -91,16 +93,16 @@ import {
                 />
     
                 <Line
-                  name="Validation Loss"
+                  name={probabilistic ? "Validation NLL" : "Validation Loss"}
                   type="linear"
-                  dataKey="val_loss"
+                  dataKey={probabilistic ? "val_nll" : "val_loss"}
                   stroke="#dc2626"
                   strokeWidth={1.8}
                   dot={false}
                   isAnimationActive={false}
                 />
     
-                <Line
+                {!probabilistic && <Line
                   name="Validation Baseline"
                   type="linear"
                   dataKey="val_baseline_mse"
@@ -110,6 +112,7 @@ import {
                   isAnimationActive={false}
                 />
     
+                }
                 {bestEpoch != null && (
                   <ReferenceLine
                     x={bestEpoch}

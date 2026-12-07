@@ -23,13 +23,14 @@ def evaluate_time_consistency(model, loader, device, days=(30, 90, 180), steps=3
             continue
         # 固定同一治疗向量，仅比较数值时间分割。
         zero = model.predict_step(z, a, z.new_zeros(z.shape[0]))
-        zero_sum += (zero - z).double().square().sum().item()
+        # MPS 不支持 float64：先转到 CPU 再做高精度累加（与 dynamics_metrics 一致）。
+        zero_sum += (zero - z).detach().cpu().double().square().sum().item()
         for d in days:
             direct = model.predict_step(z, a, z.new_full((len(z),), d))
             split = z
             for _ in range(steps):
                 split = model.predict_step(split, a, z.new_full((len(z),), d / steps))
-            sums[d] += (direct - split).double().square().sum().item()
+            sums[d] += (direct - split).detach().cpu().double().square().sum().item()
         count += z.numel()
         origins += len(z)
     if not count:

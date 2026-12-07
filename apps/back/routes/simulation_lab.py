@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import os
+import json
+import hashlib
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
@@ -44,23 +46,61 @@ def model_paths():
             and (path.parent / "splits.json").is_file()}
 
 
+@lru_cache(maxsize=16)
+def checkpoint_digest(path: Path, revision: int, size: int):
+    from packages.world_model.calibration_loader import sha256_file
+    return sha256_file(path)
+
+
+def calibration_for(checkpoint: Path):
+    # Match by actual checkpoint content, not folder name.
+    try:
+        config = json.loads((checkpoint.parent / "config.json").read_text())
+        if config.get("model") != "MWM-U":
+            return None
+        stat = checkpoint.stat()
+        digest = checkpoint_digest(checkpoint, stat.st_mtime_ns, stat.st_size)
+        for folder in sorted(checkpoint.parent.parent.glob("mwm-c-*"), reverse=True):
+            path = folder / "calibration.json"
+            if folder.is_symlink() or not path.is_file() or not (folder / "evaluation.json").is_file():
+                continue
+            try:
+                from packages.world_model.calibration_loader import restore_calibrator
+                payload = json.loads(path.read_text())
+                if payload.get("source_checkpoint_sha256") == digest and payload.get("source_model") == "MWM-U":
+                    restore_calibrator(payload, expected_horizon=config["max_horizon"])
+                    return path
+            except (ValueError, KeyError, OSError, TypeError):
+                continue
+    except (ValueError, KeyError, OSError, ImportError):
+        pass
+    return None
+
+
 @lru_cache(maxsize=3)
-def load_service(checkpoint: Path, revision: int):
+def load_service(checkpoint: Path, revision: int, calibration: Path | None = None, calibration_revision: str = ""):
     from packages.world_model.inference import WorldModelService
 
     return WorldModelService(
         checkpoint_path=checkpoint,
         data_root=DATA_ROOT,
         device="cpu",
+        calibration_path=calibration,
     )
 
 
-def get_service(model_id: str = "default"):
+def get_service(model_id: str = "default", calibrated: bool = False):
     checkpoint = model_paths().get(model_id)
     if checkpoint is None:
         raise HTTPException(503, "模型产物尚未就绪")
     try:
-        return load_service(checkpoint, checkpoint.stat().st_mtime_ns)
+        calibration = calibration_for(checkpoint) if calibrated else None
+        if calibrated and calibration is None:
+            raise HTTPException(422, "当前模型没有匹配的校准产物")
+        revision = hashlib.sha256(calibration.read_bytes()).hexdigest() if calibration else ""
+        return load_service(checkpoint, checkpoint.stat().st_mtime_ns, calibration, revision)
+    except HTTPException:
+        raise
     except Exception as exc:
         raise HTTPException(
             503,
@@ -77,6 +117,7 @@ class SimulationRequest(BaseModel):
     interval_days: int = Field(default=30, ge=30, le=120)
     modality: str = "none"
     dose_intensity: float = Field(default=1.0, ge=0, le=1)
+    interval_method: Literal["gaussian", "conformal"] = "gaussian"
 
 
 @router.get("/status")
@@ -89,7 +130,12 @@ def status():
     except Exception:
         pass
 
-    models = [{"id": key, "label": path.parent.name} for key, path in model_paths().items()]
+    models = []
+    for key, path in model_paths().items():
+        calibration = calibration_for(path)
+        models.append({"id": key, "label": path.parent.name,
+                       "calibration_available": calibration is not None,
+                       "calibration_id": calibration.parent.name if calibration else None})
     return {
         "models": models,
         "ready": bool(models) and (DATA_ROOT / "manifest.json").is_file(),
@@ -119,7 +165,7 @@ def patient(patient_id: str, model_id: str = "default"):
 @router.post("/forecast")
 def forecast(request: SimulationRequest):
     try:
-        return get_service(request.model_id).simulate(**request.model_dump(exclude={"model_id"}))
+        return get_service(request.model_id, request.interval_method == "conformal").simulate(**request.model_dump(exclude={"model_id"}))
     except KeyError as exc:
         raise HTTPException(404, "患者不存在") from exc
     except ValueError as exc:

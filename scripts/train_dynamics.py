@@ -43,6 +43,7 @@ from packages.training.dynamics_metrics import (
 
 from packages.training.io import save_json
 from packages.training.time_consistency import evaluate_time_consistency
+from packages.training.time_regularization import time_regularization
 
 from scripts.train_observation import (
     resolve_device,
@@ -55,6 +56,7 @@ def train_epoch(
     loader,
     optimizer,
     device,
+    time_weight=0.0,
 ):
 
     model.train()
@@ -62,6 +64,8 @@ def train_epoch(
     total_loss = 0.0
 
     batches = 0
+    supervised_total = 0.0
+    temporal_total = 0.0
 
     for batch in loader:
 
@@ -76,7 +80,11 @@ def train_epoch(
 
         output = model(batch)
 
-        loss = output["loss"]
+        supervised = output["loss"]
+        temporal = time_regularization(model, batch, output["states"]) if time_weight else supervised.new_zeros(())
+        loss = supervised + time_weight * temporal
+        supervised_total += supervised.item()
+        temporal_total += temporal.item()
 
         if not torch.isfinite(loss):
             raise RuntimeError("动力学训练损失异常")
@@ -98,7 +106,7 @@ def train_epoch(
     if batches == 0:
         raise RuntimeError("训练集为空")
 
-    return total_loss / batches
+    return total_loss / batches, supervised_total / batches, temporal_total / batches
 
 
 def main():
@@ -164,7 +172,10 @@ def main():
     parser.add_argument("--dynamics", choices=["mlp", "residual", "time_gated_residual"], default="mlp")
     parser.add_argument("--gate", choices=["linear", "log", "exponential"], default="exponential")
     parser.add_argument("--tau-days", type=float, default=30.0)
+    parser.add_argument('--time-weight', type=float, default=0.0)
     args = parser.parse_args()
+    if not math.isfinite(args.time_weight) or args.time_weight < 0:
+        parser.error('time-weight must be finite and nonnegative')
     algorithm = {"type": args.dynamics}
     if args.dynamics == "time_gated_residual":
         if not math.isfinite(args.tau_days) or args.tau_days <= 0:
@@ -297,6 +308,7 @@ def main():
         "model": "MWM-D",
         "version": "0.1.0" if args.dynamics == "mlp" else "0.2.0",
         "algorithm": algorithm,
+        "time_weight": args.time_weight,
         "research_only": True,
         "data": str(args.data),
         "observation_checkpoint": str(
@@ -358,11 +370,12 @@ def main():
         args.epochs + 1,
     ):
 
-        train_loss = train_epoch(
+        train_loss, supervised_loss, temporal_loss = train_epoch(
             model,
             loaders["train"],
             optimizer,
             device,
+            args.time_weight,
         )
 
         val = evaluate_dynamics(
@@ -418,6 +431,8 @@ def main():
         history.append({
             "epoch": epoch,
             "train_loss": train_loss,
+            "train_supervised_loss": supervised_loss,
+            "train_time_loss": temporal_loss,
             "val_loss": val_loss,
             "val_baseline_mse": val_baseline,
             "val_single_step_mse": val["mse"],
@@ -476,6 +491,7 @@ def main():
         "best_val_loss": best_val,
         "test": test,
         "algorithm": algorithm,
+        "time_weight": args.time_weight,
         "time_consistency": evaluate_time_consistency(model, loaders["test"], device),
     }
 

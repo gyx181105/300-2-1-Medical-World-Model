@@ -45,7 +45,7 @@ import {
             </h2>
     
             <p className="text-xs muted mt-1 mb-5">
-              连续病程推演 · {model === "MWM-P" ? "Clinical normalized MSE" : "Latent MSE"}
+              连续病程推演 · {["MWM-P", "MWM-J"].includes(model) ? "Clinical normalized MSE" : "Latent MSE"}
             </p>
     
             <ResponsiveContainer
@@ -111,7 +111,7 @@ import {
                   {[
                     "Horizon",
                     "Samples",
-                    model === "MWM-P" ? "Clinical MSE" : "Latent MSE",
+                    ["MWM-P", "MWM-J"].includes(model) ? "Clinical MSE" : "Latent MSE",
                     "Persistence",
                     "Reduction",
                     "Cosine",

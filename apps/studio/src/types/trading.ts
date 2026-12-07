@@ -12,12 +12,16 @@ export interface TrainingRun {
   val_loss: number | null
   best_epoch: number | null
   test_mse: number | null
+  test_nll?: number | null
+  patient_picp90?: number | null
   improvement?: number | null
   rollout?: RolloutMetric[]
 }
 
 export interface HistoryPoint {
   epoch: number
+  train_nll?: number
+  val_nll?: number
   train_loss: number
   val_loss: number
   val_baseline_mse: number
@@ -39,6 +43,7 @@ export interface Evaluation {
   best_val_loss: number
 
   test: {
+    overall?: { mse: number; nll: number; crps: number; intervals: Record<string, {picp: number; mpiw: number}> }
     mse: number
     rmse: number
     baseline_mse: number

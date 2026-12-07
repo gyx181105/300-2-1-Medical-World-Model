@@ -12,10 +12,17 @@ import torch
 
 
 def get_module_groups(model):
-    """获取三个独立的模型模块。"""
+    """
+    获取三个独立的模型模块。
+
+    O = observation（观测编码器）
+    D = dynamics（疾病状态动力学）
+    P = prediction（临床预测头）
+    """
 
     return {
         "observation": model.observation,
+        # dynamics 外层有包装，真正可训练部分在 .dynamics。
         "dynamics": model.dynamics.dynamics,
         "prediction": model.predictor,
     }
@@ -29,10 +36,10 @@ def create_joint_optimizer(
     weight_decay=1e-4,
 ):
     """
+    按模块分组创建 AdamW 优化器。
+
     O 使用较小学习率，保护预训练特征。
-
     D 使用中等学习率，优化疾病状态转移。
-
     P 使用较大学习率，重点改善临床预测。
     """
 
@@ -45,6 +52,7 @@ def create_joint_optimizer(
     }
 
     groups = []
+    # 用参数 id 跟踪是否已被某个组收录，防止重复优化。
     seen = set()
 
     for name, module in modules.items():
@@ -53,6 +61,7 @@ def create_joint_optimizer(
 
         for param in params:
 
+            # 同一参数不应出现在多个优化组中。
             if id(param) in seen:
                 raise RuntimeError(
                     f"重复优化参数: {name}"
@@ -66,6 +75,7 @@ def create_joint_optimizer(
             "lr": learning_rates[name],
         })
 
+    # 校验：优化器覆盖的参数应与 model.parameters() 完全一致。
     expected = {
         id(p) for p in model.parameters()
     }
@@ -88,9 +98,14 @@ def configure_training_stage(
     """
     渐进解冻策略：
 
-    Stage 1: 仅训练 P
-    Stage 2: 训练 D + P
-    Stage 3: 训练 O + D + P
+    Stage 1 (epoch ≤ warmup):
+        仅训练 P，先让预测头适配表示。
+
+    Stage 2 (warmup < epoch ≤ warmup + dynamics):
+        训练 D + P，引入动力学建模。
+
+    Stage 3 (之后):
+        训练 O + D + P，全联合微调。
     """
 
     modules = get_module_groups(model)
@@ -98,13 +113,11 @@ def configure_training_stage(
     if epoch <= warmup_epochs:
 
         stage = "prediction_only"
-
         active = {"prediction"}
 
     elif epoch <= warmup_epochs + dynamics_epochs:
 
         stage = "dynamics_prediction"
-
         active = {
             "dynamics",
             "prediction",
@@ -113,19 +126,20 @@ def configure_training_stage(
     else:
 
         stage = "joint"
-
         active = {
             "observation",
             "dynamics",
             "prediction",
         }
 
+    # 先整体切到 train，再按阶段精细控制各模块。
     model.train()
 
     for name, module in modules.items():
 
         enabled = name in active
 
+        # 冻结模块：关闭梯度 + 切到 eval，避免 BN/Dropout 更新。
         module.requires_grad_(enabled)
         module.train(enabled)
 
@@ -142,7 +156,8 @@ def collect_gradient_norms(model):
     """
     统计每个模块的 L2 梯度范数。
 
-    用于训练监控和 Studio 可视化。
+    用于训练监控和 Studio 可视化，
+    便于观察 O / D / P 各自的更新强度。
     """
 
     result = {}
@@ -153,11 +168,13 @@ def collect_gradient_norms(model):
 
         for param in module.parameters():
 
+            # 未参与反传（如冻结）的参数跳过。
             if param.grad is None:
                 continue
 
             grad = param.grad.detach().float()
 
+            # ‖g‖₂ = sqrt(Σ gᵢ²)，先累加平方再开方。
             squared_norm += (
                 grad.square().sum().item()
             )

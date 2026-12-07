@@ -136,6 +136,7 @@ class PredictionModel(nn.Module): # 预测模型
             observation=observation,
             hidden_dim=config["hidden_dim"], # 隐藏维度
             rollout_steps=config["rollout_steps"], # 滚动步数
+            dynamics_config=config.get("algorithm"),
         )
 
         dynamics.load_state_dict(

@@ -68,6 +68,11 @@ def evaluate_dynamics(
         clinical_squared
     )
 
+    raw_baseline_absolute = torch.zeros_like(clinical_squared)
+    raw_bias = torch.zeros_like(clinical_squared)
+    target_mean = torch.zeros_like(clinical_squared)
+    target_m2 = torch.zeros_like(clinical_squared)
+
     for batch in loader:
 
         batch = {
@@ -212,6 +217,21 @@ def evaluate_dynamics(
                 .sum(dim=(0, 1))
             )
 
+            raw_baseline = normalizer.inverse_transform(baseline_decoded)
+            raw_baseline_absolute += (raw_baseline - raw_target).masked_fill(
+                ~observed, 0.0).double().abs().sum(dim=(0, 1))
+            raw_bias += raw_difference.sum(dim=(0, 1))
+            # Stable pooled variance (Chan's parallel variance formula).
+            for j in range(feature_dim):
+                values = raw_target[..., j][observed[..., j]].double()
+                n = values.numel()
+                if n:
+                    mean = values.mean()
+                    old = clinical_count[j]
+                    delta = mean - target_mean[j]
+                    target_m2[j] += (values - mean).square().sum() + delta.square() * old * n / (old + n)
+                    target_mean[j] += delta * n / (old + n)
+
             clinical_count += (
                 observed.sum(dim=(0, 1))
                 .double()
@@ -264,6 +284,10 @@ def evaluate_dynamics(
 
         per_feature[key] = {
             "count": count,
+            "baseline_mae": raw_baseline_absolute[index].item() / count if count else None,
+            "mae_improvement": 1 - clinical_absolute[index].item() / raw_baseline_absolute[index].item() if count and raw_baseline_absolute[index].item() > 0 else None,
+            "bias": raw_bias[index].item() / count if count else None,
+            "r2": 1 - clinical_raw_squared[index].item() / target_m2[index].item() if count > 1 and target_m2[index].item() > 0 else None,
             "normalized_rmse": (
                 math.sqrt(
                     clinical_squared[index].item()

@@ -38,13 +38,38 @@ function ProbabilityBenchmark() {
 }
 
 type PointMetric = { mse:number; rmse:number; baseline_mse:number; baseline_rmse:number; improvement:number|null; count:number }
+type HeatCell = {count?:number; normalized_rmse:number|null; baseline_rmse?:number|null; mae:number|null; rmse:number|null}
 type IndependentReport = {
   test_patients:number; max_horizon:number; shared_evaluation_protocol?:boolean; j_u_point_weights_equal?:boolean;
   previously_inspected_test?:boolean; elapsed_seconds?:number;
   model_provenance?:Record<string,unknown>;
-  models:Record<string,{overall:PointMetric;rollout:(PointMetric & {horizon:number})[];per_feature?:Record<string,{normalized_rmse:number|null;mae:number|null;rmse:number|null}>}>
+  models:Record<string,{overall:PointMetric;rollout:(PointMetric & {horizon:number})[];per_feature?:Record<string,HeatCell>;per_horizon_feature?:Record<string,Record<string,HeatCell>>}>
 }
 const pct=(n:number|null|undefined)=>n==null?"—":(n*100).toFixed(2)+"%"
+const heatFeatures=[["afp","AFP","ng/mL"],["alt","ALT","U/L"],["ast","AST","U/L"],["tbil","TBIL","μmol/L"],["albumin","Albumin","g/L"],["inr","INR",""],["platelet","Platelet","10⁹/L"],["creatinine","Creatinine","mg/dL"],["tumor_size_cm","Tumor Size","cm"],["tumor_number","Tumor Number","count"]]
+function ClinicalHeatmap({report}:{report:IndependentReport}){
+  const [model,setModel]=useState("mwm-j-v01")
+  const [metric,setMetric]=useState<"rmse"|"mse"|"gain"|"mae">("rmse")
+  const names=Object.keys(report.models)
+  const name=names.includes(model)?model:names[0]
+  const run=report.models[name]
+  const cell=(m:typeof run,f:string,h:number)=>m?.per_horizon_feature?.[String(h)]?.[f]??(h===1?m?.per_feature?.[f]:undefined)
+  const value=(c:HeatCell|undefined)=>{
+    if(!c||c.count===0)return null
+    const n=c.normalized_rmse,b=c.baseline_rmse
+    const v=metric==="mae"?c.mae:metric==="rmse"?n:metric==="mse"?n==null?null:n*n:n!=null&&b!=null&&b>0?1-(n/b)**2:null
+    return typeof v==="number"&&Number.isFinite(v)?v:null
+  }
+  const hs=[1,2,3,4,5]
+  const scale=(f?:string)=>Math.max(1e-12,...Object.values(report.models).flatMap(m=>heatFeatures.filter(([k])=>!f||k===f).flatMap(([k])=>hs.map(h=>Math.abs(value(cell(m,k,h))??0)))))
+  const global=scale()
+  return <section className="panel p-4 space-y-4">
+    <div className="flex flex-wrap justify-between gap-3"><div><h3 className="font-semibold">Clinical Prediction Heatmap</h3><p className="text-xs text-muted-foreground">10 features × 5 forecast horizons</p></div><div className="flex flex-wrap gap-2"><select aria-label="Model" className="control" value={name} onChange={e=>setModel(e.target.value)}>{names.map(n=><option key={n}>{n}</option>)}</select><select aria-label="Metric" className="control" value={metric} onChange={e=>setMetric(e.target.value as typeof metric)}><option value="rmse">Normalized RMSE</option><option value="mse">Normalized MSE</option><option value="gain">Baseline improvement</option><option value="mae">Raw MAE</option></select></div></div>
+    {!run?.per_horizon_feature&&<p className="text-xs text-amber-500">Legacy report: only T+1 feature metrics available. Regenerate B-04 with the updated evaluator.</p>}
+    <div className="overflow-x-auto"><table className="w-full text-xs border-separate border-spacing-1"><thead><tr><th className="text-left p-2">Feature</th>{hs.map(h=><th key={h}>T+{h}</th>)}</tr></thead><tbody>{heatFeatures.map(([f,label,unit])=><tr key={f}><th className="text-left font-medium p-2 whitespace-nowrap">{label}{metric==="mae"&&unit?" ("+unit+")":""}</th>{hs.map(h=>{const c=cell(run,f,h),v=value(c),a=v==null?0:Math.min(1,Math.abs(v)/(metric==="mae"?scale(f):global));return <td key={h} className="text-center rounded p-3 tabular-nums bg-muted" style={v==null?undefined:{backgroundColor:"rgba("+(metric==="gain"&&v>=0?"22,163,74":"220,38,38")+","+(.08+.65*a)+")"}} title={label+" · T+"+h+" · count: "+(c?.count??"unknown")+" · value: "+(v??"unavailable")}>{v==null?"—":metric==="gain"?pct(v):v.toPrecision(4)}</td>})}</tr>)}</tbody></table></div>
+    <p className="text-xs text-muted-foreground">{metric==="gain"?"Green: improvement; red: deterioration; intensity: absolute gain.":metric==="mae"?"Raw MAE uses a separate color scale per feature because units differ.":"Darker red indicates larger error; shared scale across all models in this report."} Gray: unavailable. Hover for sample count.</p>
+  </section>
+}
 function IndependentBenchmark(){
   const q=useQuery({queryKey:["independent-benchmark"],queryFn:async()=>{
     const res=await fetch("/api/v1/training/runs/benchmark/independent",{cache:"no-store"})
@@ -74,6 +99,7 @@ function IndependentBenchmark(){
       <div className="panel p-4 space-y-3"><h3 className="font-semibold text-sm">Overall MSE · lower is better</h3>{[["Persistence",best[1].overall.baseline_mse] as const,...models.map(([name,m])=>[name,m.overall.mse] as const)].map(([name,value])=><div key={name}><div className="flex justify-between text-xs mb-1"><span>{name}</span><span className="tabular-nums">{fmt(value)}</span></div><div className="h-3 bg-muted rounded overflow-hidden"><div className="h-full rounded" style={{width:(100*value/Math.max(1e-12,best[1].overall.baseline_mse,...models.map(([,m])=>m.overall.mse)))+"%",background:name==="Persistence"?"#888":colors[models.findIndex(([n])=>n===name)%colors.length]}}/></div></div>)}</div>
       <div className="panel p-4"><div className="flex justify-between items-center mb-4"><h3 className="text-sm font-semibold">Multi-step prediction</h3><select className="control" value={metric} onChange={e=>setMetric(e.target.value as typeof metric)}><option value="mse">MSE</option><option value="rmse">RMSE</option></select></div><ResponsiveContainer width="100%" height={320}><LineChart data={data}><CartesianGrid vertical={false} stroke="var(--border)"/><XAxis dataKey="horizon"/><YAxis/><Tooltip/><Legend/><Line dataKey="persistence" name="Persistence" stroke="#888" strokeDasharray="5 4" dot={false}/>{models.map(([name],i)=><Line key={name} dataKey={name} stroke={colors[i%colors.length]} strokeWidth={2} strokeDasharray={name==="mwm-u-v01"?"5 3":undefined} isAnimationActive={false}/>)}</LineChart></ResponsiveContainer><p className="text-xs text-muted-foreground">J and U curves may overlap because U freezes the J point predictor.</p></div>
       <div className="panel overflow-x-auto"><table className="w-full text-xs text-left"><thead><tr>{["Model","MSE","RMSE","Gain",...horizons.map(h=>"T+"+h+" MSE")].map(v=><th key={v} className="p-3">{v}</th>)}</tr></thead><tbody>{models.map(([name,m])=><tr key={name} className="border-t border-border"><td className="p-3">{name}</td><td>{fmt(m.overall.mse)}</td><td>{fmt(m.overall.rmse)}</td><td>{pct(m.overall.improvement)}</td>{horizons.map(h=><td key={h} className="p-3">{fmt(m.rollout.find(v=>v.horizon===h)?.mse)}</td>)}</tr>)}</tbody></table></div>
+      <ClinicalHeatmap report={report}/>
       <div className="panel overflow-x-auto"><h3 className="p-4 text-sm font-semibold">T+1 feature metrics · normalized RMSE / raw MAE</h3><table className="w-full text-xs text-left"><thead><tr><th className="p-3">Feature</th>{models.map(([name])=><th key={name} className="p-3">{name}</th>)}</tr></thead><tbody>{features.map(f=><tr key={f} className="border-t border-border"><td className="p-3">{f}</td>{models.map(([name,m])=><td key={name} className="p-3">{fmt(m.per_feature?.[f]?.normalized_rmse)} / {fmt(m.per_feature?.[f]?.mae)}</td>)}</tr>)}</tbody></table></div>
       <div className="panel p-4 space-y-2"><h3 className="text-sm font-semibold">Verification & provenance</h3><p className="text-xs">Shared protocol: {report.shared_evaluation_protocol===true?"Passed":"Not recorded"} · J/U point weights: {report.j_u_point_weights_equal===true?"Passed":"Not recorded"}</p><details><summary className="text-xs cursor-pointer">Model checkpoint provenance</summary><pre className="text-xs whitespace-pre-wrap break-all mt-2">{JSON.stringify(report.model_provenance??{},null,2)}</pre></details></div>
     </>}

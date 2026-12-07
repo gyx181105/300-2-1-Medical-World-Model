@@ -62,3 +62,42 @@ def replay(request: ReplayRequest):
         raise HTTPException(404, "Patient unavailable") from exc
     except (ValueError, RuntimeError) as exc:
         raise HTTPException(422, str(exc)) from exc
+
+
+class CompareRequest(BaseModel):
+    run_ids: list[str] = Field(min_length=2, max_length=8)
+    patient_id: str
+    start_index: int = Field(ge=0, le=23)
+    horizon_days: int = Field(default=180, ge=1, le=365)
+
+
+@router.post("/compare")
+def compare(request: CompareRequest):
+    if len(set(request.run_ids)) != len(request.run_ids):
+        raise HTTPException(422, "Select distinct runs")
+    results = []
+    reference = None
+    reference_patient = None
+    try:
+        for run_id in request.run_ids:
+            model = service(run_id)
+            patient = model.patients[request.patient_id]
+            # Compare the full source trajectory, including recorded treatments,
+            # missingness and elapsed time, not just patient IDs.
+            snapshot = patient.model_dump(mode="json")
+            if reference_patient is not None and snapshot != reference_patient:
+                raise ValueError("Patient trajectories differ between runs")
+            reference_patient = snapshot
+            result = model.replay(request.patient_id, request.start_index, request.horizon_days)
+            if reference is None:
+                reference = {k: result[k] for k in ("history", "actual", "persistence")}
+            elif any(result[k] != reference[k] for k in reference):
+                raise ValueError("Evaluation targets differ between runs")
+            results.append({"run_id": run_id, "algorithm": result["algorithm"],
+                            "points": result["points"], "metrics": result["metrics"]})
+    except KeyError as exc:
+        raise HTTPException(422, "Patient must belong to every selected test set") from exc
+    except (ValueError, RuntimeError) as exc:
+        raise HTTPException(422, str(exc)) from exc
+    return {**reference, "runs": results, "research_only": True,
+            "warning": "Retrospective replay with recorded future actions and intervals; not a causal or prospective clinical estimate. Day zero is reconstructed. Compare raw errors within each feature."}

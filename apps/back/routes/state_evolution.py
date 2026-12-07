@@ -45,3 +45,20 @@ def forecast(request: ForecastRequest):
         raise HTTPException(404, "Patient unavailable") from exc
     except (ValueError, RuntimeError) as exc:
         raise HTTPException(422, str(exc)) from exc
+
+
+class ReplayRequest(BaseModel):
+    run_id: str
+    patient_id: str
+    start_index: int = Field(ge=0, le=23)
+    horizon_days: int = Field(default=180, ge=1, le=365)
+
+
+@router.post("/replay")
+def replay(request: ReplayRequest):
+    try:
+        return service(request.run_id).replay(**request.model_dump(exclude={"run_id"}))
+    except KeyError as exc:
+        raise HTTPException(404, "Patient unavailable") from exc
+    except (ValueError, RuntimeError) as exc:
+        raise HTTPException(422, str(exc)) from exc

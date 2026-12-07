@@ -57,6 +57,7 @@ class WorldModelService:
         checkpoint_path,
         data_root,
         device="cpu",
+        calibration_path=None, #
     ):
 
         checkpoint_path = Path(
@@ -160,6 +161,29 @@ class WorldModelService:
         self.model.to(self.device)
 
         self.model.eval()
+
+        # MWM-C 可选校准层。
+        self.calibrator = None
+
+        if calibration_path is not None:
+
+            if not probabilistic:
+                raise ValueError(
+                    "只有 MWM-U 支持概率校准"
+                )
+
+            from packages.world_model.calibration_loader import (
+                load_calibration,
+            )
+
+            self.calibrator = load_calibration(
+                calibration_path=calibration_path,
+                checkpoint_path=checkpoint_path,
+                expected_horizon=self.model.max_horizon,
+                expected_epoch=checkpoint["epoch"],
+            )
+
+
 
         # 只开放独立测试集患者。
         splits = json.loads(
@@ -303,7 +327,24 @@ class WorldModelService:
         modality="none",
         mode="replay",
         dose_intensity=1.0,
+        interval_method="gaussian",
     ):
+
+        if interval_method not in (
+            "gaussian",
+            "conformal",
+        ):
+            raise ValueError("未知预测区间计算方式")
+
+        if interval_method == "conformal":
+
+            if self.calibrator is None:
+                raise ValueError(
+                    "当前模型未加载有效的校准产物"
+                )
+
+            if horizon > self.calibrator.max_horizon:
+                raise ValueError("超出校准预测步长")
 
         if patient_id not in self.patients:
             raise KeyError("患者不存在")
@@ -474,19 +515,83 @@ class WorldModelService:
             })
 
         if "variance" in output:
-            from packages.world_model.prediction_interval import gaussian_interval, inverse_interval
-            for level in (0.80, 0.90, 0.95):
+
+            from packages.world_model.prediction_interval import (
+                gaussian_interval,
+                inverse_interval,
+            )
+
+            mean = output["mean"].cpu()
+
+            variance = output["variance"].cpu()
+
+            if (
+                not torch.isfinite(variance).all()
+                or (variance <= 0).any()
+            ):
+                raise RuntimeError("模型预测方差异常")
+
+            std = variance.sqrt()
+
+            for level in (80, 90, 95):
+
+                # Gaussian 和 Conformal 共用同一中心预测。
+                if interval_method == "conformal":
+
+                    interval = (
+                        self.calibrator.forecast_intervals(
+                            mean=mean,
+                            std=std,
+                            level=level,
+                        )
+                    )
+
+                else:
+
+                    interval = gaussian_interval(
+                        mean=mean,
+                        variance=variance,
+                        level=level / 100,
+                    )
+
+                # AFP 等非线性变换指标必须分别还原上下界。
                 bounds = inverse_interval(
-                    gaussian_interval(output["mean"].cpu(), output["variance"].cpu(), level),
+                    interval,
                     self.normalizer,
                 )
+
+                if (
+                    bounds["lower"] > bounds["point"]
+                ).any() or (
+                    bounds["upper"] < bounds["point"]
+                ).any():
+
+                    raise RuntimeError(
+                        "预测区间未包含中心预测"
+                    )
+
                 for step, item in enumerate(predictions):
-                    item.setdefault("intervals", {})[str(round(level * 100))] = {
+
+                    item.setdefault(
+                        "intervals", {}
+                    )[str(level)] = {
+
                         key: {
-                            "lower": float(bounds["lower"][0, step, index]),
-                            "upper": float(bounds["upper"][0, step, index]),
+                            "lower": float(
+                                bounds["lower"][
+                                    0, step, index
+                                ]
+                            ),
+                            "upper": float(
+                                bounds["upper"][
+                                    0, step, index
+                                ]
+                            ),
                         }
-                        for index, key in enumerate(CLINICAL_FEATURE_KEYS)
+
+                        for index, key in enumerate(
+                            CLINICAL_FEATURE_KEYS
+                        )
                     }
 
         patient = self.get_patient(
@@ -530,7 +635,34 @@ class WorldModelService:
             "actual": actual,
             "initial_latent": initial.tolist(),
             "predictions": predictions,
-            "calibrated": False if "variance" in output else None,
+            "calibrated": (
+                interval_method == "conformal"
+                if "variance" in output
+                else None
+            ),
+            "interval_method": (
+                interval_method
+                if "variance" in output
+                else None
+            ),
+            "calibration_available": (
+                self.calibrator is not None
+            ),
+            "coverage_scope": (
+                "patient_all_observed_windows_per_horizon_feature"
+                if interval_method == "conformal"
+                else (
+                    "window_marginal_nominal"
+                    if "variance" in output
+                    else None
+                )
+            ),
+            "coverage_warning": (
+                "患者级覆盖率仅在独立合成队列的既定预测协议下评估，"
+                "不保证任意治疗方案、真实患者或跨指标联合覆盖率。"
+                if interval_method == "conformal"
+                else None
+            ),
             "warning": (
                 "合成数据科研预测，"
                 "不代表真实临床治疗效果。"

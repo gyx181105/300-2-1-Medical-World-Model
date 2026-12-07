@@ -23,9 +23,10 @@ PROCESSES = {}
 
 
 class JobConfig(BaseModel):
-    algorithm: Literal["mlp", "residual", "time_gated_residual"] = "mlp"
+    algorithm: Literal["mlp", "residual", "time_gated_residual", "neural_ode"] = "mlp"
     gate: Literal["linear", "log", "exponential"] = "exponential"
     tau_days: float = Field(30, gt=0, le=3650)
+    step_days: float = Field(30.0, gt=0, le=3650, allow_inf_nan=False)
     time_weight: float = Field(0.0, ge=0, allow_inf_nan=False)
     epochs: int = Field(100, ge=1, le=1000)
     batch_size: int = Field(32, ge=1, le=512)
@@ -89,6 +90,8 @@ def verify_result(job):
         expected = {"type": c["algorithm"]}
         if c["algorithm"] == "time_gated_residual":
             expected.update(gate=c["gate"], tau_days=c["tau_days"])
+        if c["algorithm"] == "neural_ode":
+            expected["step_days"] = c.get("step_days", 30.0)
         return (config.get("algorithm") == report.get("algorithm") == expected
                 and all(config.get(k) == c[k] for k in
                         ("epochs", "batch_size", "lr", "patience", "rollout_steps"))
@@ -121,7 +124,7 @@ def load(job_id):
 
 @router.get("/registry")
 def registry():
-    return {"algorithms": ["mlp", "residual", "time_gated_residual"],
+    return {"algorithms": ["mlp", "residual", "time_gated_residual", "neural_ode"],
             "gates": ["linear", "log", "exponential"]}
 
 

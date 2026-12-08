@@ -41,6 +41,31 @@ type Series = { key: string; name: string; color: string; dash?: string; yAxisId
 
 const BASE = "/api/v1/algorithm-jobs/live/training"
 
+/** Tech console palette — violet / rose / cyan on dark panels. */
+const CHART = {
+  train: "#818cf8",
+  val: "#fb7185",
+  baseline: "#94a3b8",
+  lift: "#2dd4bf",
+  latent: "#2dd4bf",
+  single: "#818cf8",
+  clinical: "#a78bfa",
+  gap: "#fb7185",
+  grid: "rgba(148, 163, 184, 0.14)",
+  tick: "#94a3b8",
+  best: "#38bdf8",
+} as const
+
+const TOOLTIP_STYLE = {
+  background: "rgba(15, 23, 42, 0.92)",
+  color: "#e2e8f0",
+  border: "1px solid rgba(129, 140, 248, 0.35)",
+  borderRadius: 8,
+  fontSize: 12,
+  fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
+  boxShadow: "0 0 0 1px rgba(45, 212, 191, 0.08), 0 12px 32px rgba(0,0,0,0.45)",
+}
+
 const CONFIG_ORDER = [
   "model",
   "version",
@@ -148,25 +173,45 @@ function Stat({
   label,
   value,
   hint,
-  emphasize = false,
+  tone = "default",
 }: {
   label: string
   value: string
   hint?: string
-  emphasize?: boolean
+  tone?: "default" | "brand" | "danger" | "ok"
 }) {
+  const toneClass =
+    tone === "brand"
+      ? "border-[#5445de]/25 bg-[#5445de]/[0.06]"
+      : tone === "danger"
+        ? "border-[#e11d48]/25 bg-[#e11d48]/[0.06]"
+        : tone === "ok"
+          ? "border-[#0f766e]/25 bg-[#0f766e]/[0.06]"
+          : "border-border/80 bg-muted/20"
+  const accent =
+    tone === "brand"
+      ? "bg-[#5445de]"
+      : tone === "danger"
+        ? "bg-[#e11d48]"
+        : tone === "ok"
+          ? "bg-[#0f766e]"
+          : "bg-muted-foreground/30"
+  const valueTone =
+    tone === "brand"
+      ? "text-[#5445de] dark:text-[#a5a0f0]"
+      : tone === "danger"
+        ? "text-[#e11d48]"
+        : tone === "ok"
+          ? "text-[#0f766e] dark:text-[#5eead4]"
+          : ""
   return (
-    <div
-      className={
-        "rounded-lg border p-3 " +
-        (emphasize ? "border-emerald-500/40 bg-emerald-500/5" : "border-border")
-      }
-    >
-      <div className="text-xs muted">{label}</div>
-      <div className={"mt-1 font-semibold tabular-nums " + (emphasize ? "text-2xl" : "text-xl")}>
-        {value}
+    <div className={"relative overflow-hidden rounded-xl border p-3.5 " + toneClass}>
+      <span className={"absolute inset-y-3 left-0 w-0.5 rounded-full " + accent} aria-hidden />
+      <div className="pl-2.5">
+        <div className="text-[11px] font-medium tracking-wide muted">{label}</div>
+        <div className={"metric-value mt-1.5 text-[1.35rem] leading-none " + valueTone}>{value}</div>
+        {hint ? <div className="mt-2 text-[11px] leading-snug muted">{hint}</div> : null}
       </div>
-      {hint ? <div className="mt-1 text-[11px] muted">{hint}</div> : null}
     </div>
   )
 }
@@ -287,19 +332,19 @@ export default function LiveTraining() {
       name: "SUP · State",
       value: numeric(last?.train_supervised_loss),
       weight: 1 as number | undefined,
-      color: "#60a5fa",
+      color: CHART.train,
     },
     {
       name: "CLI · Clinical",
       value: numeric(last?.train_clinical_loss),
       weight: cw,
-      color: "#a78bfa",
+      color: CHART.clinical,
     },
     {
       name: "TMP · Temporal",
       value: numeric(last?.train_time_loss),
       weight: tw,
-      color: "#f59e0b",
+      color: "#d97706",
     },
   ]
   const contributions = terms.map((term) =>
@@ -317,46 +362,82 @@ export default function LiveTraining() {
     title: string,
     description: string,
     series: Series[],
-    options?: { height?: number; empty?: string; showScoreAxis?: boolean },
+    options?: {
+      height?: number
+      empty?: string
+      showScoreAxis?: boolean
+      scoreFormatter?: (value: number) => string
+      hero?: boolean
+    },
   ) => {
     const available = series.filter((item) =>
       data.some((point) => typeof (point as Record<string, unknown>)[item.key] === "number"),
     )
     const height = options?.height ?? 240
-    const showScore = Boolean(options?.showScoreAxis)
+    const hasLossAxis = available.some((item) => (item.yAxisId ?? "loss") === "loss")
+    const hasScoreAxis =
+      Boolean(options?.showScoreAxis) || available.some((item) => item.yAxisId === "score")
+    const scoreFmt = options?.scoreFormatter ?? ((value: number) => pct(value, 0))
+    const primaryAxis = hasLossAxis ? "loss" : "score"
     return (
-      <div className="min-w-0 rounded-lg border border-border p-4">
-        <div className="mb-2 flex flex-wrap items-baseline justify-between gap-2">
+      <div
+        className={
+          "relative min-w-0 overflow-hidden rounded-xl border p-4 " +
+          (options?.hero
+            ? "border-border/70 bg-muted/20"
+            : "border-border/80 bg-muted/15")
+        }
+      >
+        <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
           <div>
-            <h3 className="text-sm font-semibold">{title}</h3>
-            <p className="text-xs muted">{description}</p>
+            <h3 className="text-sm font-semibold tracking-tight">{title}</h3>
+            <p className="mt-0.5 text-xs muted">{description}</p>
           </div>
           {bestEpoch !== undefined ? (
-            <span className="text-[11px] muted">best epoch {bestEpoch}</span>
+            <span className="rounded-full border border-border bg-muted/40 px-2 py-0.5 font-mono text-[11px] muted">
+              BEST · E{bestEpoch}
+            </span>
           ) : null}
         </div>
         {available.length ? (
           <ResponsiveContainer width="100%" height={height}>
-            <LineChart data={data} margin={{ top: 12, right: showScore ? 16 : 12, left: 0, bottom: 4 }}>
-              <CartesianGrid strokeDasharray="3 3" opacity={0.12} />
-              <XAxis dataKey="epoch" tick={{ fontSize: 10 }} />
-              <YAxis
-                yAxisId="loss"
-                tick={{ fontSize: 10 }}
-                width={62}
-                tickFormatter={(value) => fmt(value)}
+            <LineChart
+              data={data}
+              margin={{ top: 10, right: hasScoreAxis && hasLossAxis ? 14 : 8, left: 0, bottom: 0 }}
+            >
+              <CartesianGrid stroke={CHART.grid} strokeDasharray="3 6" vertical={false} />
+              <XAxis
+                dataKey="epoch"
+                tick={{ fontSize: 10, fill: CHART.tick, fontFamily: "ui-monospace, monospace" }}
+                axisLine={{ stroke: "rgba(148,163,184,0.25)" }}
+                tickLine={false}
+                dy={6}
               />
-              {showScore ? (
+              {hasLossAxis ? (
+                <YAxis
+                  yAxisId="loss"
+                  tick={{ fontSize: 10, fill: CHART.tick, fontFamily: "ui-monospace, monospace" }}
+                  width={58}
+                  axisLine={{ stroke: "rgba(148,163,184,0.25)" }}
+                  tickLine={false}
+                  tickFormatter={(value) => fmt(value, 4)}
+                />
+              ) : null}
+              {hasScoreAxis ? (
                 <YAxis
                   yAxisId="score"
-                  orientation="right"
+                  orientation={hasLossAxis ? "right" : "left"}
                   domain={["auto", "auto"]}
-                  tick={{ fontSize: 10 }}
-                  width={48}
-                  tickFormatter={(value) => pct(value, 0)}
+                  tick={{ fontSize: 10, fill: CHART.lift, fontFamily: "ui-monospace, monospace" }}
+                  width={hasLossAxis ? 48 : 52}
+                  axisLine={{ stroke: "rgba(45,212,191,0.25)" }}
+                  tickLine={false}
+                  tickFormatter={(value) => scoreFmt(value)}
                 />
               ) : null}
               <Tooltip
+                contentStyle={TOOLTIP_STYLE}
+                cursor={{ stroke: "rgba(148,163,184,0.35)", strokeWidth: 1 }}
                 formatter={(value, name) =>
                   String(name).toLowerCase().includes("beat") ||
                   String(name).toLowerCase().includes("lift")
@@ -365,30 +446,44 @@ export default function LiveTraining() {
                 }
                 labelFormatter={(value) => `Epoch ${value}`}
               />
-              <Legend wrapperStyle={{ fontSize: 11 }} />
+              <Legend
+                verticalAlign="top"
+                align="left"
+                iconType="plainline"
+                wrapperStyle={{
+                  fontSize: 11,
+                  paddingBottom: 10,
+                  fontFamily: "ui-monospace, monospace",
+                }}
+              />
               {bestEpoch !== undefined && (
                 <ReferenceLine
                   x={bestEpoch}
-                  stroke="#94a3b8"
+                  stroke={CHART.best}
+                  strokeWidth={1.25}
                   strokeDasharray="4 4"
                   label={{
-                    value: `Best ${bestEpoch}`,
+                    value: `BEST ${bestEpoch}`,
                     position: "insideTopRight",
                     fontSize: 10,
-                    fill: "#94a3b8",
+                    fill: CHART.best,
+                    fontFamily: "ui-monospace, monospace",
                   }}
                 />
               )}
               {available.map((item) => (
                 <Line
                   key={item.key}
-                  yAxisId={item.yAxisId ?? "loss"}
+                  type="monotone"
+                  yAxisId={item.yAxisId ?? primaryAxis}
                   dataKey={item.key}
                   name={item.name}
                   stroke={item.color}
                   strokeDasharray={item.dash}
-                  strokeWidth={item.yAxisId === "score" ? 2.2 : 1.9}
+                  strokeWidth={item.dash ? 1.5 : 2.2}
+                  strokeOpacity={item.dash ? 0.85 : 1}
                   dot={false}
+                  activeDot={{ r: 3.5, strokeWidth: 0, fill: item.color }}
                   isAnimationActive={false}
                   connectNulls
                 />
@@ -397,7 +492,7 @@ export default function LiveTraining() {
           </ResponsiveContainer>
         ) : (
           <div
-            className="flex items-center justify-center text-sm muted"
+            className="flex items-center justify-center rounded-lg border border-dashed border-border text-sm muted"
             style={{ height }}
           >
             {options?.empty ?? "No recorded metric"}
@@ -442,10 +537,20 @@ export default function LiveTraining() {
         </p>
       ) : (
         <>
-          <div className="flex flex-wrap items-center gap-3">
-            <strong>{basename(active.out)}</strong>
-            <span className="rounded bg-muted px-2 py-0.5 text-xs">
-              {active.stage} · {active.architecture} · {statusLabel}
+          <div className="flex flex-wrap items-center gap-2.5">
+            <strong className="tracking-tight">{basename(active.out)}</strong>
+            <span className="rounded-full bg-[#5445de]/10 px-2.5 py-0.5 text-[11px] font-medium text-[#5445de]">
+              {active.stage} · {active.architecture}
+            </span>
+            <span
+              className={
+                "rounded-full px-2.5 py-0.5 text-[11px] font-medium " +
+                (active.status === "running"
+                  ? "bg-[#0f766e]/10 text-[#0f766e]"
+                  : "bg-muted muted")
+              }
+            >
+              {statusLabel}
             </span>
             <span className="text-xs muted">
               {formatConfigValue(config?.batch_size)} batch · lr {fmt(config?.lr)} ·{" "}
@@ -453,7 +558,7 @@ export default function LiveTraining() {
             </span>
           </div>
 
-          <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
+          <div className="grid grid-cols-2 gap-2.5 md:grid-cols-3 xl:grid-cols-6">
             <Stat
               label="Epoch"
               value={`${progressEpoch}/${progressMax}`}
@@ -463,12 +568,12 @@ export default function LiveTraining() {
                   : undefined
               }
             />
-            <Stat label="Train loss" value={fmt(last?.train_loss)} emphasize />
+            <Stat label="Train loss" value={fmt(last?.train_loss)} tone="brand" />
             <Stat
               label="Val loss"
               value={fmt(last?.val_loss)}
               hint={bestEpoch !== undefined ? `best ${fmt(best?.val_loss)} @ ${bestEpoch}` : undefined}
-              emphasize
+              tone="danger"
             />
             <Stat
               label={dynamics ? "Latent vs baseline" : "Val vs baseline"}
@@ -478,7 +583,7 @@ export default function LiveTraining() {
                   ? `best lift ${pct(bestLift)} · 1 − pred/baseline`
                   : "needs val_baseline_mse"
               }
-              emphasize
+              tone="ok"
             />
             {dynamics ? (
               <Stat
@@ -508,12 +613,22 @@ export default function LiveTraining() {
             )}
           </div>
 
-          <progress
-            className="h-2 w-full"
-            value={progressEpoch}
-            max={progressMax}
-            aria-label="Training epoch progress"
-          />
+          <div className="space-y-1.5">
+            <div className="flex justify-between text-[11px] muted">
+              <span>Progress</span>
+              <span className="tabular-nums">
+                {progressEpoch} / {progressMax}
+              </span>
+            </div>
+            <div className="h-1.5 overflow-hidden rounded-full bg-muted">
+              <div
+                className="h-full rounded-full bg-[#5445de] transition-[width] duration-500"
+                style={{
+                  width: `${Math.min(100, (progressEpoch / Math.max(1, progressMax)) * 100)}%`,
+                }}
+              />
+            </div>
+          </div>
 
           {!history.length ? (
             <p className="text-sm muted">Waiting for the first completed epoch.</p>
@@ -521,44 +636,48 @@ export default function LiveTraining() {
             <>
               <section aria-label="Primary training curves">
                 {plot(
-                  "Train / Val Loss & Baseline Lift",
+                  "Train / Val / Lift",
                   dynamics
-                    ? "Left: losses · Right: 1 − latent/persistence（不是分类准确率，是相对 baseline 的误差下降）"
-                    : "Left: losses · Right: 1 − val_loss/baseline（重建相对 baseline 的提升）",
+                    ? "Left: loss · Right: beat baseline (1 − latent/persistence) · cyan = lift"
+                    : "Left: loss · Right: beat baseline (1 − val/baseline) · cyan = lift",
                   [
-                    { key: "train_loss", name: "Train loss", color: "#60a5fa" },
-                    { key: "val_loss", name: "Val loss", color: "#f87171" },
+                    { key: "train_loss", name: "Train", color: CHART.train },
+                    { key: "val_loss", name: "Validation", color: CHART.val },
                     {
                       key: "val_baseline_mse",
-                      name: dynamics ? "Persistence baseline" : "Baseline",
-                      color: "#94a3b8",
-                      dash: "5 4",
+                      name: dynamics ? "Persistence" : "Baseline",
+                      color: CHART.baseline,
+                      dash: "5 5",
                     },
                     ...(hasLift
                       ? [
                           {
                             key: "beat_baseline",
                             name: "Beat baseline",
-                            color: "#34d399",
+                            color: CHART.lift,
                             yAxisId: "score" as const,
                           },
                         ]
                       : []),
                   ],
-                  { height: 340, showScoreAxis: hasLift },
+                  {
+                    height: 360,
+                    showScoreAxis: hasLift,
+                    hero: true,
+                  },
                 )}
               </section>
 
               {dynamics && (
-                <div className="space-y-3 rounded-lg border border-border p-4">
+                <div className="space-y-3 rounded-xl border border-border/80 bg-muted/10 p-4">
                   <div className="flex justify-between gap-2">
                     <div>
-                      <h3 className="text-sm font-semibold">Training loss composition</h3>
+                      <h3 className="text-sm font-semibold tracking-tight">Training loss composition</h3>
                       <p className="text-xs muted">Weighted train terms at epoch {last?.epoch}</p>
                     </div>
                     <span className="text-xs muted">sum {fmt(total)}</span>
                   </div>
-                  <div className="flex h-3 overflow-hidden rounded bg-muted">
+                  <div className="flex h-2.5 overflow-hidden rounded-full bg-muted">
                     {total !== undefined &&
                       total > 0 &&
                       terms.map((term, index) => (
@@ -596,15 +715,15 @@ export default function LiveTraining() {
                     "Latent prediction vs persistence",
                     "Validation latent rollout MSE against persistence baseline",
                     [
-                      { key: "val_latent_loss", name: "Latent val", color: "#2dd4bf" },
+                      { key: "val_latent_loss", name: "Latent val", color: CHART.latent },
                       {
                         key: "val_baseline_mse",
                         name: "Persistence",
-                        color: "#94a3b8",
-                        dash: "5 4",
+                        color: CHART.baseline,
+                        dash: "5 5",
                       },
                     ],
-                    { height: 260 },
+                    { height: 250 },
                   )}
                 {dynamics &&
                   hasSingle &&
@@ -612,15 +731,15 @@ export default function LiveTraining() {
                     "Single-step prediction",
                     "One-step MSE on validation · lower is better",
                     [
-                      { key: "val_single_step_mse", name: "Single-step", color: "#38bdf8" },
+                      { key: "val_single_step_mse", name: "Single-step", color: CHART.single },
                       {
                         key: "val_baseline_mse",
                         name: "Persistence",
-                        color: "#94a3b8",
-                        dash: "5 4",
+                        color: CHART.baseline,
+                        dash: "5 5",
                       },
                     ],
-                    { height: 260 },
+                    { height: 250 },
                   )}
                 {dynamics &&
                   hasClinical &&
@@ -628,24 +747,24 @@ export default function LiveTraining() {
                     "Clinical reconstruction",
                     "Clinical losses remain measured even when training weight is zero",
                     [
-                      { key: "val_clinical_loss", name: "Val clinical", color: "#a78bfa" },
+                      { key: "val_clinical_loss", name: "Val clinical", color: CHART.clinical },
                       ...(cw !== undefined && cw > 0
                         ? [
                             {
                               key: "train_clinical_loss",
                               name: "Train clinical",
-                              color: "#60a5fa",
+                              color: CHART.train,
                             },
                           ]
                         : []),
                     ],
-                    { height: 260 },
+                    { height: 250 },
                   )}
                 {plot(
                   "Objective gap",
                   "Val − Train · not proof of overfitting by itself",
-                  [{ key: "gap", name: "Val − Train", color: "#fb7185" }],
-                  { height: 260 },
+                  [{ key: "gap", name: "Val − Train", color: CHART.gap }],
+                  { height: 250 },
                 )}
               </div>
             </>

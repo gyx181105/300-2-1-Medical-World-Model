@@ -273,9 +273,10 @@ def run_batch(ids):
                                 raise RuntimeError("Training did not complete")
                             if dataset_sha256(source(c["data"])) != job["comparison_dataset_sha256"]:
                                 raise RuntimeError("Comparison dataset changed")
-                            obs = c.get("observation") or job["comparison_observation"]
-                            if fingerprint(source(obs) / "best.pt") != job["comparison_observation_sha256"]:
-                                raise RuntimeError("Comparison observation changed")
+                            if job.get("comparison_observation_sha256"):
+                                obs = c.get("observation") or job["comparison_observation"]
+                                if fingerprint(source(obs) / "best.pt") != job["comparison_observation_sha256"]:
+                                    raise RuntimeError("Comparison observation changed")
                         launch_job(job)
                     except Exception as exc:
                         job["status"] = "failed"
@@ -460,8 +461,9 @@ def delete(job_id: str):
 
 
 class ComparisonConfig(JobConfig):
-    stage: Literal["dynamics"] = "dynamics"
-    algorithms: list[Literal["mlp", "residual", "time_gated_residual", "neural_ode"]] = Field(min_length=2, max_length=4)
+    algorithms: list[Literal["mlp", "residual", "time_gated_residual", "neural_ode"]] = Field(default_factory=list, max_length=4)
+    encoders: list[Literal["gru", "lstm", "mlp"]] = Field(default_factory=list, max_length=3)
+    decoders: list[Literal["mlp", "linear"]] = Field(default_factory=list, max_length=2)
 
 
 @router.post("/comparison/create")
@@ -470,32 +472,35 @@ def create_comparison(config: ComparisonConfig):
     with LOCK:
         if any(j["status"] in ("running", "stopping", "unknown", "queued") for j in all_jobs()["jobs"]):
             raise HTTPException(409, "Another job is active or queued")
-        if len(set(config.algorithms)) != len(config.algorithms):
-            raise HTTPException(400, "Duplicate algorithms")
-        data = source(config.data)
-        obs = source(config.observation)
-        data_hash = dataset_sha256(data)
-        obs_hash = fingerprint(obs / "best.pt")
-        group = uuid.uuid4().hex
+        common = config.model_dump(exclude={"algorithms", "encoders", "decoders"})
+        if config.stage == "observation":
+            variants = [{"encoder": e, "decoder": d} for e in dict.fromkeys(config.encoders)
+                        for d in dict.fromkeys(config.decoders)]
+        else:
+            variants = [{"algorithm": a} for a in dict.fromkeys(config.algorithms)]
+        if len(variants) < 2:
+            raise HTTPException(400, "Select at least two distinct model combinations")
+        configs = [JobConfig(**{**common, **variant}) for variant in variants]
+        data_hash = dataset_sha256(source(config.data))
+        shared = {"comparison_id": uuid.uuid4().hex, "comparison_dataset_sha256": data_hash}
+        if config.stage == "dynamics":
+            shared.update(comparison_observation_sha256=fingerprint(source(config.observation) / "best.pt"),
+                          comparison_observation=config.observation)
         records = []
-        for algorithm in config.algorithms:
-            c = JobConfig(**{**config.model_dump(exclude={"algorithms"}), "algorithm": algorithm})
+        for c in configs:
             job = create(c)
-            job.update(status="queued", comparison_id=group, comparison_dataset_sha256=data_hash,
-                       comparison_observation_sha256=obs_hash)
+            job.update(status="queued", **shared)
             save(job)
             records.append(job)
             evaluation = {"id": "benchmark-job-" + uuid.uuid4().hex, "kind": "benchmark",
-                          "status": "queued", "created_at": now(), "comparison_id": group,
-                          "depends_on": job["id"], "comparison_dataset_sha256": data_hash,
-                          "comparison_observation_sha256": obs_hash,
-                          "comparison_observation": config.observation,
-                          "config": BenchmarkConfig(stage="dynamics", run=job["id"], data=config.data,
+                          "status": "queued", "created_at": now(), **shared,
+                          "depends_on": job["id"],
+                          "config": BenchmarkConfig(stage=config.stage, run=job["id"], data=config.data,
                                                     split="val", device=config.device).model_dump()}
             save(evaluation)
             records.append(evaluation)
         threading.Thread(target=run_batch, args=([j["id"] for j in records],), daemon=True).start()
-        return {"comparison_id": group, "jobs": records}
+        return {"comparison_id": shared["comparison_id"], "jobs": records}
 
 
 @router.get("/comparison/jobs")

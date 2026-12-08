@@ -16,6 +16,7 @@ export default function DynamicsBenchmark(){
   const [selection,setSelection]=useState<string[]|null>(null)
   const [metric,setMetric]=useState("val_latent_loss")
   const [horizon,setHorizon]=useState("1")
+  const [heatRun,setHeatRun]=useState("")
   const all=q.data??[]
   const groups=[...new Set(all.map(r=>r.protocol_id))]
   const active=groups.includes(group)?group:groups[0]
@@ -27,6 +28,8 @@ export default function DynamicsBenchmark(){
   const rollout=hs.map(h=>({h,...Object.fromEntries(runs.flatMap(r=>{const v=r.report.test.rollout.find(x=>x.horizon===h);return [[r.id,v?.mse],[r.id+" baseline",v?.baseline_mse]]}))}))
   const features=(r:Run)=>r.report.test.per_horizon_feature?.[horizon]??(horizon==="1"?r.report.test.per_feature:{})
   const keys=[...new Set(runs.flatMap(r=>Object.keys(features(r))))]
+  const heat=runs.find(r=>r.id===heatRun)??runs[0]
+  const heatKeys=Object.keys(heat?.report.test.per_feature??{})
   return <div className="space-y-4">
     <section className="panel p-4 space-y-3"><h2 className="text-lg font-semibold">Dynamics Benchmark</h2>
       <p className="text-xs muted">Research only · Development test results · Protocol groups use recorded paths and splits, not verified content hashes. No automatic ranking.</p>
@@ -40,6 +43,12 @@ export default function DynamicsBenchmark(){
     <section className="panel p-4"><h3 className="font-semibold mb-3">Validation convergence</h3><select className="control" value={metric} onChange={e=>setMetric(e.target.value)}><option value="val_latent_loss">Latent loss</option><option value="val_clinical_loss">Clinical loss</option></select><ResponsiveContainer width="100%" height={280}><LineChart data={curves}><CartesianGrid vertical={false}/><XAxis dataKey="epoch"/><YAxis/><Tooltip/><Legend/>{runs.map((r,i)=><Line key={r.id} dataKey={r.id} stroke={colors[i]} dot={false}/>)}</LineChart></ResponsiveContainer></section>
     <section className="panel p-4"><h3 className="font-semibold">Latent rollout · MSE</h3><ResponsiveContainer width="100%" height={300}><LineChart data={rollout}><CartesianGrid vertical={false}/><XAxis dataKey="h"/><YAxis/><Tooltip/><Legend/>{runs.flatMap((r,i)=>[<Line key={r.id} dataKey={r.id} stroke={colors[i]}/>,<Line key={r.id+" baseline"} dataKey={r.id+" baseline"} stroke={colors[i]} strokeDasharray="4 4"/>])}</LineChart></ResponsiveContainer></section>
     <section className="panel p-4 overflow-x-auto"><h3 className="font-semibold">Clinical metrics</h3><p className="text-xs muted">Baseline = decoded initial latent state, not last observed measurement. Missing metrics are not zero.</p><select className="control" value={horizon} onChange={e=>setHorizon(e.target.value)}>{[1,2,3,4,5].map(h=><option key={h} value={h}>T+{h}</option>)}</select><table className="w-full text-xs text-left"><thead><tr><th className="p-3">Feature</th>{runs.map(r=><th key={r.id}>{r.id} · NRMSE / MAE / baseline MAE</th>)}</tr></thead><tbody>{keys.map(k=><tr key={k} className="border-t border-border"><td className="p-3">{k}</td>{runs.map(r=>{const v=features(r)[k];return <td key={r.id}>{fmt(v?.normalized_rmse)} / {fmt(v?.mae)} / {fmt(v?.baseline_mae)}</td>})}</tr>)}</tbody></table>{!keys.length&&<p className="text-sm muted">No metrics recorded for this horizon.</p>}</section>
+    <section className="panel p-4 space-y-3 overflow-x-auto">
+      <h3 className="font-semibold">Clinical persistence · MAE improvement</h3>
+      <p className="text-xs muted">Paired samples only. Green: improvement. Red: deterioration. Gray: unavailable or zero baseline error.</p>
+      <select className="control" value={heat?.id??""} onChange={e=>setHeatRun(e.target.value)}>{runs.map(r=><option key={r.id}>{r.id}</option>)}</select>
+      <table className="w-full text-xs border-separate border-spacing-1"><thead><tr><th className="text-left">Feature</th>{[1,2,3,4,5].map(h=><th key={h}>T+{h}</th>)}</tr></thead><tbody>{heatKeys.map(k=><tr key={k}><th className="text-left p-2">{k}</th>{[1,2,3,4,5].map(h=>{const cell=heat?.report.test.per_horizon_feature?.[String(h)]?.[k]??(h===1?heat?.report.test.per_feature[k]:undefined);const v=cell?.persistence_mae_improvement;const ok=typeof v==="number"&&Number.isFinite(v);return <td key={h} className="rounded p-3 text-center tabular-nums bg-muted" style={ok?{backgroundColor:"rgba("+(v>=0?"22,163,74":"220,38,38")+","+(0.1+0.55*Math.min(1,Math.abs(v)))+")"}:undefined} title={"Paired count: "+fmt(cell?.persistence_count)+" · Model MAE: "+fmt(cell?.paired_model_mae)+" · Baseline MAE: "+fmt(cell?.persistence_mae)}>{ok?(v*100).toFixed(1)+"%":"—"}</td>})}</tr>)}</tbody></table>
+    </section>
     </>}
   </div>
 }

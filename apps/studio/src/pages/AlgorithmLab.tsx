@@ -168,13 +168,13 @@ export default function AlgorithmLab() {
       <header className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <div className="text-xs tracking-widest text-red-500">
-            MODEL LAB / MWM-D
+            MODEL LAB / MWM-O + MWM-D
           </div>
           <h1 className="mt-1 text-2xl font-semibold tracking-tight">
             Algorithm Lab
           </h1>
           <p className="mt-1 text-sm muted">
-            Dynamics research · recorded experiments · research only
+            Observation & dynamics research · recorded experiments · research only
           </p>
         </div>
         <div className="text-right text-xs muted">

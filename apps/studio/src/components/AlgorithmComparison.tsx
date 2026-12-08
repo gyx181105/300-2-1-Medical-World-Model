@@ -10,12 +10,14 @@ type Job = {
   comparison_id: string
   kind?: string
   status: string
+  created_at?: string
   epoch?: number
   max_epochs?: number
   error?: string
   report_id?: string
   depends_on?: string
   config: {
+    data?: string
     algorithm?: string
     encoder?: string
     decoder?: string
@@ -62,7 +64,7 @@ function reportsPath(
   stage: Stage = "dynamics",
   comparisonId?: string,
 ) {
-  const ids = [...new Set(reportIds.filter(Boolean))].slice(0, 5)
+  const ids = [...new Set(reportIds.filter(Boolean))].slice(0, 6)
   const params = new URLSearchParams({ tab: stage })
   if (ids.length === 1) params.set("report", ids[0])
   if (ids.length > 1) params.set("reports", ids.join(","))
@@ -189,10 +191,7 @@ export default function AlgorithmComparison({
     ? reportsPath(completedIds, openStage, activeGroup)
     : ""
 
-  const liveJob = useMemo(
-    () => pickLiveJob(rows) ?? pickLiveJob(all),
-    [rows, all],
-  )
+  const liveJob = useMemo(() => pickLiveJob(rows), [rows])
   const selectedJob =
     rows.find((j) => j.id === selected) ??
     all.find((j) => j.id === selected) ??
@@ -263,6 +262,19 @@ export default function AlgorithmComparison({
   }
 
   const activeBlocked = all.some((j) => isLive(j.status))
+  const completed = rows.filter(j => j.status === "completed").length
+  const running = rows.filter(j => ["running","stopping"].includes(j.status)).length
+  const queued = rows.filter(j => j.status === "queued").length
+  const other = rows.length - completed - running - queued
+  const progress = rows.length ? Math.round(100 * completed / rows.length) : 0
+  const validConfig = Object.entries(config).every(([k,v]) => {
+    if (!Number.isFinite(v)) return false
+    if (["epochs","patience","batch_size","rollout_steps"].includes(k)) return Number.isInteger(v) && v >= 1 && v <= (k==="batch_size"?512:k==="rollout_steps"?20:1000)
+    if(k==="mask_ratio") return v>0 && v<1
+    if(k==="lr") return v>0 && v<=1
+    if(k==="tau_days"||k==="step_days") return v>0 && v<=3650
+    return v>=0
+  })
 
   return (
     <div className="space-y-4">
@@ -496,7 +508,7 @@ export default function AlgorithmComparison({
             <button
               className="control"
               disabled={
-                busy ||
+                busy || !validConfig || sources.isPending || jobs.isPending || !!sources.error || !!jobs.error ||
                 count < 2 ||
                 !activeData ||
                 (stage === "dynamics" && !activeObs) ||
@@ -510,12 +522,13 @@ export default function AlgorithmComparison({
               <button
                 type="button"
                 className="control"
-                onClick={() => setView("matrix")}
+                onClick={() => {const live=pickLiveJob(all); if(live){setGroup(live.comparison_id);setMatrixStage(groupStages.get(live.comparison_id)??"");setFollowLive(true);setSelected(live.id)} setView("matrix")}}
               >
                 View active Experiment matrix
               </button>
             ) : null}
           </div>
+          {!validConfig && <p role="alert" className="text-xs text-red-500">Check parameter ranges: positive integer epochs, batch size, patience and rollout; mask ratio between 0 and 1; learning rate above 0 and at most 1.</p>}
           {(error || sources.error || jobs.error) && (
             <p role="alert">
               {error || String(sources.error || jobs.error)}
@@ -564,7 +577,7 @@ export default function AlgorithmComparison({
                   onClick={() => {
                     setMatrixStage(v)
                     setGroup("")
-                    setFollowLive(true)
+                    setFollowLive(false)
                     setSelected("")
                   }}
                 >
@@ -594,8 +607,7 @@ export default function AlgorithmComparison({
                   ).length
                   return (
                     <option key={g} value={g}>
-                      {g.slice(0, 8)}… · {trainJobs.length} runs · {done}{" "}
-                      reports
+                      {resolvedMatrixStage === "observation" ? "Observation" : "Dynamics"} · {trainJobs[0]?.created_at ? new Date(trainJobs[0].created_at).toLocaleString() : shortId(g)} · {trainJobs.length} runs · {done} reports
                     </option>
                   )
                 })}
@@ -616,6 +628,13 @@ export default function AlgorithmComparison({
               </p>
             )}
 
+            {!!rows.length && <div className="space-y-3">
+              <div className="grid grid-cols-2 gap-2 md:grid-cols-5">
+                {[["Total",rows.length],["Completed",completed],["Running",running],["Queued",queued],["Other / failed",other]].map(([label,value])=><div key={label} className="rounded-lg border border-border p-3"><div className="text-xs muted">{label}</div><div className="mt-1 text-xl font-semibold tabular-nums">{value}</div></div>)}
+              </div>
+              <div className="flex justify-between text-xs muted"><span>Completed jobs</span><span>{progress}%</span></div>
+              <progress className="w-full h-2 accent-slate-500" value={completed} max={rows.length} aria-label="Completed jobs"/>
+            </div>}
             {!!rows.length && (
               <table className="w-full text-left text-xs">
                 <thead>
@@ -647,9 +666,7 @@ export default function AlgorithmComparison({
                       const href =
                         reportId && b?.status === "completed"
                           ? reportsPath(
-                              completedIds.length
-                                ? completedIds
-                                : [reportId],
+                              [reportId],
                               reportStage,
                               activeGroup,
                             )
@@ -682,7 +699,7 @@ export default function AlgorithmComparison({
                                 className="text-[#5445de] underline-offset-2 hover:underline"
                                 to={href}
                               >
-                                {reportId}
+                                {jobLabel(j)} · Validation
                               </Link>
                             ) : (
                               "—"
@@ -721,7 +738,7 @@ export default function AlgorithmComparison({
             <p className="text-xs muted">
               Matrix is filtered by stage so Observation and Dynamics batches
               stay separate. Opening Benchmark Center preselects completed
-              reports from this comparison (up to 5).
+              reports from this comparison (up to 6).
             </p>
           </section>
 

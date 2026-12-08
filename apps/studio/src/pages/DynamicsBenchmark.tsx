@@ -1,0 +1,45 @@
+import { useState } from "react"
+import { useQuery } from "@tanstack/react-query"
+import { LineChart, Line, XAxis, YAxis, Tooltip, Legend, ResponsiveContainer, CartesianGrid } from "recharts"
+
+type Row = Record<string, number | null | undefined>
+type Run = { id:string; protocol_id:string; algorithm:{type:string}; config:Record<string,unknown>; history:Row[]; report:{best_epoch:number; test:{rollout:Row[]; per_feature:Record<string,Row>; per_horizon_feature?:Record<string,Record<string,Row>>}} }
+const fmt=(v:unknown)=>typeof v==="number"&&Number.isFinite(v)?v.toPrecision(5):"—"
+const colors=["#dc2626","#64748b","#0d9488","#2563eb","#9333ea"]
+export default function DynamicsBenchmark(){
+  const q=useQuery({queryKey:["dynamics-benchmark"],queryFn:async()=>{
+    const res=await fetch("/api/v1/training/runs/algorithms/dynamics",{cache:"no-store"})
+    if(!res.ok)throw new Error("API "+res.status)
+    return (await res.json() as {runs:Run[]}).runs
+  },refetchInterval:10000})
+  const [group,setGroup]=useState("")
+  const [selection,setSelection]=useState<string[]|null>(null)
+  const [metric,setMetric]=useState("val_latent_loss")
+  const [horizon,setHorizon]=useState("1")
+  const all=q.data??[]
+  const groups=[...new Set(all.map(r=>r.protocol_id))]
+  const active=groups.includes(group)?group:groups[0]
+  const available=all.filter(r=>r.protocol_id===active)
+  const runs=available.filter(r=>(selection??available.slice(0,5).map(v=>v.id)).includes(r.id))
+  const epochs=[...new Set(runs.flatMap(r=>r.history.map(v=>Number(v.epoch))))].sort((a,b)=>a-b)
+  const hs=[...new Set(runs.flatMap(r=>r.report.test.rollout.map(v=>Number(v.horizon))))].sort((a,b)=>a-b)
+  const curves=epochs.map(epoch=>({epoch,...Object.fromEntries(runs.map(r=>[r.id,r.history.find(v=>v.epoch===epoch)?.[metric]]))}))
+  const rollout=hs.map(h=>({h,...Object.fromEntries(runs.flatMap(r=>{const v=r.report.test.rollout.find(x=>x.horizon===h);return [[r.id,v?.mse],[r.id+" baseline",v?.baseline_mse]]}))}))
+  const features=(r:Run)=>r.report.test.per_horizon_feature?.[horizon]??(horizon==="1"?r.report.test.per_feature:{})
+  const keys=[...new Set(runs.flatMap(r=>Object.keys(features(r))))]
+  return <div className="space-y-4">
+    <section className="panel p-4 space-y-3"><h2 className="text-lg font-semibold">Dynamics Benchmark</h2>
+      <p className="text-xs muted">Research only · Development test results · Protocol groups use recorded paths and splits, not verified content hashes. No automatic ranking.</p>
+      {q.isPending&&<p>Loading…</p>}{q.error&&<p role="alert">{String(q.error)}</p>}
+      {!q.isPending&&!all.length&&<p>No completed MWM-D experiments. Train experiments A, B and C first.</p>}
+      {!!groups.length&&<select className="control" aria-label="Protocol group" value={active} onChange={e=>{setGroup(e.target.value);setSelection(null)}}>{groups.map(g=><option key={g} value={g}>{g.slice(0,12)} · {all.filter(r=>r.protocol_id===g).length} runs</option>)}</select>}
+      <div className="flex flex-wrap gap-4">{available.map(r=><label key={r.id} className="text-sm flex gap-2"><input type="checkbox" checked={runs.includes(r)} disabled={!runs.includes(r)&&runs.length>=5} onChange={e=>setSelection(e.target.checked?[...runs.map(v=>v.id),r.id]:runs.filter(v=>v.id!==r.id).map(v=>v.id))}/>{r.id}</label>)}</div>
+    </section>
+    {!!runs.length&&<>
+    <section className="panel overflow-x-auto"><table className="w-full text-xs text-left"><thead><tr>{["Run","Algorithm","Clinical λ","Time λ","Best epoch","Val latent","Val clinical","Test latent MSE"].map(k=><th key={k} className="p-3">{k}</th>)}</tr></thead><tbody>{runs.map(r=>{const best=r.history.find(v=>v.epoch===r.report.best_epoch);return <tr key={r.id} className="border-t border-border"><td className="p-3">{r.id}</td><td>{r.algorithm.type}</td><td>{fmt(r.config.clinical_weight)}</td><td>{fmt(r.config.time_weight)}</td><td>{r.report.best_epoch}</td><td>{fmt(best?.val_latent_loss)}</td><td>{fmt(best?.val_clinical_loss)}</td><td>{fmt(r.report.test.rollout[0]?.mse)}</td></tr>})}</tbody></table></section>
+    <section className="panel p-4"><h3 className="font-semibold mb-3">Validation convergence</h3><select className="control" value={metric} onChange={e=>setMetric(e.target.value)}><option value="val_latent_loss">Latent loss</option><option value="val_clinical_loss">Clinical loss</option></select><ResponsiveContainer width="100%" height={280}><LineChart data={curves}><CartesianGrid vertical={false}/><XAxis dataKey="epoch"/><YAxis/><Tooltip/><Legend/>{runs.map((r,i)=><Line key={r.id} dataKey={r.id} stroke={colors[i]} dot={false}/>)}</LineChart></ResponsiveContainer></section>
+    <section className="panel p-4"><h3 className="font-semibold">Latent rollout · MSE</h3><ResponsiveContainer width="100%" height={300}><LineChart data={rollout}><CartesianGrid vertical={false}/><XAxis dataKey="h"/><YAxis/><Tooltip/><Legend/>{runs.flatMap((r,i)=>[<Line key={r.id} dataKey={r.id} stroke={colors[i]}/>,<Line key={r.id+" baseline"} dataKey={r.id+" baseline"} stroke={colors[i]} strokeDasharray="4 4"/>])}</LineChart></ResponsiveContainer></section>
+    <section className="panel p-4 overflow-x-auto"><h3 className="font-semibold">Clinical metrics</h3><p className="text-xs muted">Baseline = decoded initial latent state, not last observed measurement. Missing metrics are not zero.</p><select className="control" value={horizon} onChange={e=>setHorizon(e.target.value)}>{[1,2,3,4,5].map(h=><option key={h} value={h}>T+{h}</option>)}</select><table className="w-full text-xs text-left"><thead><tr><th className="p-3">Feature</th>{runs.map(r=><th key={r.id}>{r.id} · NRMSE / MAE / baseline MAE</th>)}</tr></thead><tbody>{keys.map(k=><tr key={k} className="border-t border-border"><td className="p-3">{k}</td>{runs.map(r=>{const v=features(r)[k];return <td key={r.id}>{fmt(v?.normalized_rmse)} / {fmt(v?.mae)} / {fmt(v?.baseline_mae)}</td>})}</tr>)}</tbody></table>{!keys.length&&<p className="text-sm muted">No metrics recorded for this horizon.</p>}</section>
+    </>}
+  </div>
+}

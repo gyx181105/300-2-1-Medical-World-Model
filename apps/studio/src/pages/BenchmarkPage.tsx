@@ -3,9 +3,44 @@ import ObservationBenchmark from "./ObservationBenchmark"
 import DynamicsBenchmark from "./DynamicsBenchmark"
 import RobustnessLab from "./RobustnessLab"
 import { useState } from "react"
+import { Link, useSearchParams } from "react-router-dom"
 import { useQuery, useQueries } from "@tanstack/react-query"
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer } from "recharts"
 import { fetchRuns, fetchRun, fetchHistory } from "../lib/api"
+
+type BenchmarkTab =
+  | "jobs"
+  | "observation"
+  | "dynamics"
+  | "independent"
+  | "probability"
+  | "experiments"
+  | "robustness"
+
+const BENCHMARK_TABS = [
+  "jobs",
+  "observation",
+  "dynamics",
+  "independent",
+  "probability",
+  "experiments",
+  "robustness",
+] as const satisfies readonly BenchmarkTab[]
+
+function parseBenchmarkTab(value: string | null): BenchmarkTab {
+  return (BENCHMARK_TABS as readonly string[]).includes(value ?? "")
+    ? (value as BenchmarkTab)
+    : "jobs"
+}
+
+function parseReportIds(params: URLSearchParams): string[] {
+  const multi = params.get("reports")
+  if (multi) {
+    return [...new Set(multi.split(",").map((id) => id.trim()).filter(Boolean))].slice(0, 5)
+  }
+  const single = params.get("report")
+  return single ? [single] : []
+}
 
 type Metric = { horizon: number; mse: number; baseline_mse: number; count?: number }
 type Feature = { normalized_rmse: number; mae: number }
@@ -111,8 +146,25 @@ function IndependentBenchmark(){
 }
 
 export default function BenchmarkPage() {
-  const [reportId,setReportId]=useState("")
-  const [tab,setTab]=useState<"jobs"|"observation"|"dynamics"|"independent"|"probability"|"experiments"|"robustness">("jobs")
+  const [params, setParams] = useSearchParams()
+  const tab = parseBenchmarkTab(params.get("tab"))
+  const reportIds = parseReportIds(params)
+  const comparisonId = params.get("comparison") ?? ""
+  const reportKey = reportIds.join("|")
+
+  function openTab(next: BenchmarkTab, reports: string[] | string = []) {
+    const ids = (Array.isArray(reports) ? reports : reports ? [reports] : [])
+      .map((id) => id.trim())
+      .filter(Boolean)
+      .slice(0, 5)
+    const nextParams = new URLSearchParams()
+    nextParams.set("tab", next)
+    if (ids.length === 1) nextParams.set("report", ids[0])
+    if (ids.length > 1) nextParams.set("reports", ids.join(","))
+    if (comparisonId) nextParams.set("comparison", comparisonId)
+    setParams(nextParams)
+  }
+
   const runs = useQuery({queryKey:["benchmark-runs"],queryFn:fetchRuns,refetchInterval:10000,enabled:tab==="experiments"})
   const available = (runs.data ?? []).filter(r=>r.model==="MWM-P" && r.status==="completed")
   const [selection,setSelection] = useState<string[] | null>(null)
@@ -130,11 +182,24 @@ export default function BenchmarkPage() {
   const curves = epochs.map(epoch=>Object.assign({epoch},...histories.map((q,i)=>({["run"+i]:q.data?.find(v=>v.epoch===epoch)?.val_loss}))))
   const features = [...new Set(models.flatMap(m=>Object.keys(m.features)))]
   return <div className="space-y-5">
-    <header><h1 className="text-2xl font-semibold tracking-tight">Benchmark Center</h1><p className="text-xs text-muted-foreground mt-1">MWM · Experiment comparison · Research only</p></header>
+    <header className="flex flex-wrap items-start justify-between gap-3">
+      <div>
+        <h1 className="text-2xl font-semibold tracking-tight">Benchmark Center</h1>
+        <p className="text-xs text-muted-foreground mt-1">MWM · Experiment comparison · Research only</p>
+      </div>
+      {comparisonId ? (
+        <Link
+          className="control"
+          to={`/algorithms?tab=batch&comparison=${encodeURIComponent(comparisonId)}`}
+        >
+          ← Algorithm Comparison
+        </Link>
+      ) : null}
+    </header>
     <nav aria-label="Benchmark sections" className="flex flex-wrap items-center gap-2 border-b border-border pb-2">
-      {(["jobs","observation","dynamics","probability","robustness"] as const).map(t=><button key={t} aria-current={tab===t?"page":undefined} onClick={()=>{setReportId("");setTab(t)}} className={"px-3 py-2 text-sm rounded-md "+(tab===t?"bg-muted font-semibold":"text-muted-foreground hover:bg-muted/50")}>{({jobs:"Run Benchmark",observation:"Observation",dynamics:"Dynamics",probability:"Uncertainty",robustness:"Robustness"})[t]}</button>)}
+      {(["jobs","observation","dynamics","probability","robustness"] as const).map(t=><button key={t} aria-current={tab===t?"page":undefined} onClick={()=>openTab(t)} className={"px-3 py-2 text-sm rounded-md "+(tab===t?"bg-muted font-semibold":"text-muted-foreground hover:bg-muted/50")}>{({jobs:"Run Benchmark",observation:"Observation",dynamics:"Dynamics",probability:"Uncertainty",robustness:"Robustness"})[t]}</button>)}
       <div className="ml-auto flex items-center gap-2">
-        <select aria-label="Legacy Benchmark" className="control text-xs" value={tab==="independent"||tab==="experiments"?tab:""} onChange={e=>{const v=e.target.value;if(v==="independent"||v==="experiments"){setReportId("");setTab(v)}}}>
+        <select aria-label="Legacy Benchmark" className="control text-xs" value={tab==="independent"||tab==="experiments"?tab:""} onChange={e=>{const v=e.target.value;if(v==="independent"||v==="experiments")openTab(v)}}>
           <option value="" disabled>Legacy Benchmark</option>
           <option value="independent">MWM-P · Independent</option>
           <option value="experiments">MWM-P · Model Comparison</option>
@@ -142,9 +207,9 @@ export default function BenchmarkPage() {
       </div>
     </nav>
     {(tab==="probability"||tab==="robustness"||tab==="independent"||tab==="experiments")&&<div className="rounded-md border border-border px-3 py-2 text-xs text-muted-foreground">MWM-P evaluation · Existing prediction-model tools. Observation and Dynamics adaptation is not yet available in this section.</div>}
-    {tab==="jobs"&&<BenchmarkJobs onReport={(stage,id)=>{setReportId(id);setTab(stage)}}/>}
-    {tab==="dynamics"&&<DynamicsBenchmark key={reportId} initialReport={reportId}/>}
-    {tab==="observation"&&<ObservationBenchmark key={reportId} initialReport={reportId}/>}
+    {tab==="jobs"&&<BenchmarkJobs onReport={(stage,id)=>openTab(stage,id)}/>}
+    {tab==="dynamics"&&<DynamicsBenchmark key={reportKey} initialReports={reportIds}/>}
+    {tab==="observation"&&<ObservationBenchmark key={reportKey} initialReports={reportIds}/>}
     {tab==="independent"&&<IndependentBenchmark/>}
     {tab==="probability"&&<ProbabilityBenchmark/>}
     {tab==="robustness"&&<RobustnessLab/>}

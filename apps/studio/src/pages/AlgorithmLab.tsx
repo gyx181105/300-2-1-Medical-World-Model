@@ -2,6 +2,7 @@ import AlgorithmComparison from "../components/AlgorithmComparison"
 import StateEvolution from "../components/StateEvolution"
 import AlgorithmJobs from "../components/AlgorithmJobs"
 import { useState } from "react"
+import { useSearchParams } from "react-router-dom"
 import { useQuery } from "@tanstack/react-query"
 import {
   LineChart,
@@ -81,6 +82,12 @@ const fmt = (v?: number) =>
 const colors = ["#dc2626", "#2563eb", "#0d9488", "#9333ea", "#d97706"]
 const tabs = ["train", "batch", "compare", "inspect"] as const
 
+function parseLabTab(value: string | null): (typeof tabs)[number] {
+  return (tabs as readonly string[]).includes(value ?? "")
+    ? (value as (typeof tabs)[number])
+    : "train"
+}
+
 function shortRun(id: string) {
   return id.length > 18 ? id.slice(0, 8) + "…" + id.slice(-6) : id
 }
@@ -92,6 +99,17 @@ function gateLabel(r: Run) {
 }
 
 export default function AlgorithmLab() {
+  const [params, setParams] = useSearchParams()
+  const tab = parseLabTab(params.get("tab"))
+  const comparisonId = params.get("comparison") ?? ""
+
+  function openTab(next: (typeof tabs)[number], comparison = "") {
+    const nextParams = new URLSearchParams()
+    nextParams.set("tab", next)
+    if (comparison) nextParams.set("comparison", comparison)
+    setParams(nextParams)
+  }
+
   const query = useQuery({
     queryKey: ["dynamics-experiments"],
     queryFn: async () => {
@@ -103,7 +121,6 @@ export default function AlgorithmLab() {
     },
     refetchInterval: 10000,
   })
-  const [tab, setTab] = useState<(typeof tabs)[number]>("train")
   const [protocol, setProtocol] = useState("")
   const [algorithm, setAlgorithm] = useState("all")
   const [strict, setStrict] = useState(false)
@@ -143,7 +160,7 @@ export default function AlgorithmLab() {
 
   function openInspect(runId: string) {
     setId(runId)
-    setTab("inspect")
+    openTab("inspect")
   }
 
   return (
@@ -170,7 +187,7 @@ export default function AlgorithmLab() {
         {tabs.map((t) => (
           <button
             key={t}
-            onClick={() => setTab(t)}
+            onClick={() => openTab(t, t === "batch" ? comparisonId : "")}
             className={
               "rounded-md px-3 py-2 text-sm capitalize " +
               (tab === t
@@ -189,7 +206,7 @@ export default function AlgorithmLab() {
 
       {tab === "train" ? <AlgorithmJobs onInspect={(runId) => { const run = all.find(r => r.id === runId); if (run) setProtocol(run.protocol_id); setStrict(false); setAlgorithm("all"); openInspect(runId); void query.refetch() }} /> : null}
 
-      {tab === "batch" ? <AlgorithmComparison/> : null}
+      {tab === "batch" ? <AlgorithmComparison key={comparisonId} initialGroup={comparisonId}/> : null}
 
       {tab === "compare" ? (
         <>

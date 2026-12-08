@@ -197,6 +197,9 @@ class ObservationTrainingConfig(TrainingConfig):
 
 class DynamicsTrainingConfig(TrainingConfig):
 
+    # 预计算冻结观测模型的状态；旧配置默认关闭。
+    latent_cache: bool = False
+
     # 训练过程中连续推演的最大访视步数。
     # 注意：这里是访视步数，不是天数。
     rollout_steps: int = Field(
@@ -455,6 +458,9 @@ def build_dynamics_args(
             "--step-days",
             str(algorithm.step_days),
         ])
+
+    if training.latent_cache:
+        args.append("--latent-cache")
 
     # MWM-D 从 MWM-O checkpoint 继承随机种子，
     # 因此这里不传入 --seed。

@@ -76,6 +76,8 @@ def evaluate_dynamics(
         target_m2 = torch.zeros_like(clinical_squared)
         clinical[horizon] = (clinical_squared, clinical_absolute, clinical_raw_squared, clinical_baseline, clinical_count, raw_baseline_absolute, raw_bias, target_mean, target_m2)
 
+    persistence = {h: torch.zeros((5, feature_dim), dtype=torch.float64) for h in statistics}
+
     for batch in loader:
 
         batch = {
@@ -87,6 +89,19 @@ def evaluate_dynamics(
             for key, value in batch.items()
         }
 
+        # Carry forward only observations available at each forecast origin.
+        x = batch['features'].cpu()
+        seen = (~batch['missing'].bool() & batch['pad_mask'].bool().unsqueeze(-1)).cpu()
+        last = torch.zeros_like(x[:, 0])
+        known = torch.zeros_like(seen[:, 0])
+        values, masks = [], []
+        for t in range(x.shape[1]):
+            last = torch.where(seen[:, t], x[:, t], last)
+            known = known | seen[:, t]
+            values.append(last)
+            masks.append(known)
+        carried = torch.stack(values, dim=1)
+        available = torch.stack(masks, dim=1)
         states = model.encode_states(batch)
 
         available_steps = min(
@@ -218,6 +233,17 @@ def evaluate_dynamics(
                 .sum(dim=(0, 1))
             )
 
+            paired = observed & available[:, :-horizon]
+            raw_carried = normalizer.inverse_transform(carried[:, :-horizon])
+            base_error = (raw_carried - raw_target).masked_fill(~paired, 0).double()
+            model_error = raw_difference.masked_fill(~paired, 0)
+            persistence[horizon] += torch.stack([
+                paired.sum(dim=(0, 1)).double(),
+                base_error.abs().sum(dim=(0, 1)),
+                model_error.abs().sum(dim=(0, 1)),
+                base_error.square().sum(dim=(0, 1)),
+                model_error.square().sum(dim=(0, 1)),
+            ])
             raw_baseline = normalizer.inverse_transform(baseline_decoded)
             raw_baseline_absolute += (raw_baseline - raw_target).masked_fill(
                 ~observed, 0.0).double().abs().sum(dim=(0, 1))
@@ -286,7 +312,14 @@ def evaluate_dynamics(
                 clinical_count[index].item()
             )
     
+            n, base_abs, model_abs, base_sq, model_sq = persistence[horizon][:, index].tolist()
             per_feature[key] = {
+                "persistence_count": int(n),
+                "persistence_mae": base_abs / n if n else None,
+                "paired_model_mae": model_abs / n if n else None,
+                "persistence_rmse": math.sqrt(base_sq / n) if n else None,
+                "paired_model_rmse": math.sqrt(model_sq / n) if n else None,
+                "persistence_mae_improvement": 1 - model_abs / base_abs if n and base_abs > 0 else None,
                 "count": count,
                 "baseline_mae": raw_baseline_absolute[index].item() / count if count else None,
                 "mae_improvement": 1 - clinical_absolute[index].item() / raw_baseline_absolute[index].item() if count and raw_baseline_absolute[index].item() > 0 else None,

@@ -1,3 +1,4 @@
+import LiveTraining from "../components/LiveTraining"
 import AlgorithmComparison from "../components/AlgorithmComparison"
 import StateEvolution from "../components/StateEvolution"
 import AlgorithmJobs from "../components/AlgorithmJobs"
@@ -80,7 +81,7 @@ type Run = {
 const fmt = (v?: number) =>
   typeof v === "number" && Number.isFinite(v) ? v.toFixed(6) : "—"
 const colors = ["#dc2626", "#2563eb", "#0d9488", "#9333ea", "#d97706"]
-const tabs = ["train", "batch", "compare", "inspect"] as const
+const tabs = ["live", "train", "batch", "compare", "inspect"] as const
 
 function parseLabTab(value: string | null): (typeof tabs)[number] {
   return (tabs as readonly string[]).includes(value ?? "")
@@ -195,7 +196,7 @@ export default function AlgorithmLab() {
                 : "text-muted-foreground hover:text-foreground")
             }
           >
-            {t === "batch" ? "Algorithm Comparison" : t === "train"
+            {t === "live" ? "Live Training" : t === "batch" ? "Algorithm Comparison" : t === "train"
               ? "Train"
               : t === "compare"
                 ? "Compare"
@@ -203,6 +204,8 @@ export default function AlgorithmLab() {
           </button>
         ))}
       </div>
+
+      {tab === "live" ? <LiveTraining /> : null}
 
       {tab === "train" ? <AlgorithmJobs onInspect={(runId) => { const run = all.find(r => r.id === runId); if (run) setProtocol(run.protocol_id); setStrict(false); setAlgorithm("all"); openInspect(runId); void query.refetch() }} /> : null}
 

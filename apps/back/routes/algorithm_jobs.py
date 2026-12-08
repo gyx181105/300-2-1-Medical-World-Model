@@ -196,7 +196,9 @@ def benchmark_sources():
         try:
             c = json.loads((path / "config.json").read_text())
             if c.get("model") in ("MWM-O", "MWM-D") and (path / "best.pt").is_file() and (path / "evaluation.json").is_file():
-                runs.append({"id": path.name, "stage": "observation" if c["model"] == "MWM-O" else "dynamics"})
+                runs.append({"id": path.name, "stage": "observation" if c["model"] == "MWM-O" else "dynamics",
+                             "encoder": c.get("encoder_config"), "decoder": c.get("decoder_config"),
+                             "checkpoint_modified_at": datetime.fromtimestamp((path / "best.pt").stat().st_mtime, timezone.utc).isoformat()})
         except (OSError, ValueError, AttributeError):
             continue
     return {"runs": runs, "datasets": datasets}

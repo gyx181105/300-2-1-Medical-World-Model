@@ -31,7 +31,7 @@ from packages.data.schemas import (
 class LatentState:
     """患者潜在病情（合成器内部状态，不直接进训练张量）。
 
-    tumor_growth / liver_decline 是「每天」量级的漂移系数，
+    tumor_growth / liver_decline 是「每天」量级的合成漂移系数（非临床校准），
     step() 里会乘以 delta_t_days。
     """
 
@@ -113,59 +113,57 @@ class DiseaseSimulator:
             tumor_shock += _TREATMENT_TUMOR_EFFECT.get(t.modality, 0.0) * intensity
             liver_stress += _TREATMENT_LIVER_STRESS.get(t.modality, 0.0) * intensity
 
-        # --- 2) 肿瘤负荷：对数尺度缓慢漂移 + 治疗冲击 + 噪声 ---
-        # size / number / AFP 绑在同一「肿瘤代理」上，避免三者互相矛盾乱飘
-        tumor_proxy = 0.6 * np.log1p(x["tumor_size_cm"]) + 0.4 * np.log1p(
-            x["tumor_number"]
-        )
-        tumor_proxy = (
-            tumor_proxy
-            + latent.tumor_growth * dt
-            + tumor_shock
-            + rng.normal(0.0, 0.03 * np.sqrt(dt / 30.0 + 1e-6))
-        )
-        tumor_proxy = float(np.clip(tumor_proxy, 0.0, 5.0))
+        # --- 2) 有界肿瘤增长：Logistic 精确步进，治疗作为瞬时冲击 ---
+        # 所有参数仅用于受控合成实验，不代表临床生长率或药效。
+        capacity = 25.0
+        initial_size = max(x["tumor_size_cm"], 0.0)
+        treated_size = initial_size * np.exp(tumor_shock)
+        growth = np.exp(-latent.tumor_growth * dt)
+        size = float(capacity * treated_size /
+                     (treated_size + (capacity - treated_size) * growth))
+        size = float(np.clip(size * np.exp(
+            rng.normal(0.0, 0.03 * np.sqrt(dt / 30.0))), 0.0, 50.0))
 
-        # 由代理还原 size；number 在原值上乘性漂移
-        size = float(np.clip(np.expm1(max(tumor_proxy, 0.0)), 0.1, 50.0))
-        number = float(
-            np.clip(
-                x["tumor_number"]
-                * np.exp(0.3 * latent.tumor_growth * dt + 0.5 * tumor_shock)
-                + rng.normal(0.0, 0.05),
-                0.0,
-                50.0,
-            )
-        )
-        afp = float(
-            np.clip(
-                x["afp"]
-                * np.exp(0.5 * latent.tumor_growth * dt + 0.4 * tumor_shock)
-                * np.exp(rng.normal(0.0, 0.05)),
-                0.0,
-                1_000_000.0,
-            )
-        )
+        # 病灶数量为离散计数：治疗减少病灶，随后随机新增病灶。
+        count = max(0, int(round(x["tumor_number"])))
+        survivors = rng.binomial(count, float(np.clip(np.exp(tumor_shock), 0, 1)))
+        births = rng.poisson(0.15 * dt / 30.0 * (1.0 + size / 10.0))
+        number = float(min(50, survivors + births))
+        if size > 0:
+            number = max(1.0, number)
+        elif number > 0:
+            size = 0.1
 
-        # --- 3) 肝功能：白蛋白下降、胆红素/INR 上升倾向 ---
+        tumor_proxy = float(0.6 * np.log1p(size) + 0.4 * np.log1p(number))
+
+        # AFP 随肿瘤代理的变化而变化，避免独立的指数增长累积。
+        # 保留患者原有 AFP 表型，不将 AFP 固定为肿瘤大小的确定函数。
+        old_proxy = 0.6 * np.log1p(initial_size) + 0.4 * np.log1p(x["tumor_number"])
+        afp = float(x["afp"] * np.exp(
+            1.2 * (tumor_proxy - old_proxy)
+            + rng.normal(0.0, 0.05 * np.sqrt(dt / 30.0))))
+
+        # --- 3) 肝功能：缓慢恶化、治疗应激及向个体分级基线恢复 ---
+        alb_target = {
+            ChildPughClass.A: 40.0,
+            ChildPughClass.B: 33.0,
+            ChildPughClass.C: 26.0,
+        }.get(latent.child_pugh, 35.0)
+        recovery = 1.0 - np.exp(-dt / 180.0)
         decline = latent.liver_decline * dt + liver_stress
-        albumin = float(
-            np.clip(
-                x["albumin"] - 8.0 * decline + rng.normal(0.0, 0.3),
-                5.0,
-                60.0,
-            )
-        )
+        albumin = float(x["albumin"] + recovery * (alb_target - x["albumin"])
+                        - 8.0 * decline + rng.normal(0.0, 0.3))
+
         tbil = float(
             np.clip(
-                x["tbil"] * np.exp(0.4 * decline) + rng.normal(0.0, 0.5),
+                (x["tbil"] + recovery * (18 + (40 - alb_target) * 0.8 - x["tbil"])) * np.exp(0.4 * decline) + rng.normal(0.0, 0.5),
                 0.0,
                 1_000.0,
             )
         )
         inr = float(
             np.clip(
-                x["inr"] * np.exp(0.25 * decline) + rng.normal(0.0, 0.02),
+                (x["inr"] + recovery * (1.05 + (40 - alb_target) * 0.02 - x["inr"])) * np.exp(0.25 * decline) + rng.normal(0.0, 0.02),
                 0.5,
                 10.0,
             )

@@ -10,6 +10,10 @@ from packages.world_model.temporal_transformer import (
 )
 
 
+from .dual_axis_transformer import DualAxisTransformerEncoder
+from .multiscale_transformer import MultiScaleTransformerEncoder
+
+
 class StateEncoder(nn.Module):
     """GRU Encoder。
 
@@ -69,6 +73,8 @@ ENCODER_REGISTRY = {
     "mlp": VisitMLPEncoder,
     "lstm": LSTMEncoder,
     "transformer": TemporalTransformerEncoder,
+    "dual_axis_transformer": DualAxisTransformerEncoder,
+    "multiscale_transformer": MultiScaleTransformerEncoder,
     }
 
 
@@ -93,7 +99,8 @@ def build_encoder(
     encoder_class = ENCODER_REGISTRY[kind] # 编码器类
 
     # Transformer 独有的网络参数。
-    if kind == "transformer":
+    if kind in {"transformer", "dual_axis_transformer", "multiscale_transformer"}:
+        extra = {} if kind == "transformer" else {"feature_dim": config.get("feature_dim"), "scales": config.get("scales")}
 
         return encoder_class(
             input_dim=input_dim, # 输入维度 input_dim: int,
@@ -102,6 +109,7 @@ def build_encoder(
             dropout=dropout, #  dropout率
             num_heads=config.get("num_heads", 4), # 多头注意力机制的头数
             num_layers=config.get("num_layers", 2), # 层数 num_layers: int = 2,
+            **extra,
             ffn_dim=config.get("ffn_dim", 256), # 前馈神经网络的维度 ffn_dim: int = 256,
         )
 

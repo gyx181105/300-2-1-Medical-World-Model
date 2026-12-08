@@ -466,7 +466,7 @@ def main():
 
     parser.add_argument(
         "--encoder", 
-        choices=["gru", "mlp", "lstm","transformer"], 
+        choices=["gru", "mlp", "lstm", "transformer", "dual_axis_transformer", "multiscale_transformer"], 
         default="gru"
         )
 
@@ -576,7 +576,7 @@ def main():
         "type": args.encoder,
     }
 
-    if args.encoder == "transformer":
+    if args.encoder in {"transformer", "dual_axis_transformer", "multiscale_transformer"}:
 
         if min(
             args.num_heads,

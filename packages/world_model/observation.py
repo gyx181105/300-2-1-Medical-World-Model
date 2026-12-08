@@ -75,7 +75,7 @@ class ObservationModel(nn.Module):       # 观测模型类，继承自 PyTorch �
         self.encoder_config = dict(encoder_config or {"type": "gru"})
         self.decoder_config = dict(decoder_config or {"type": "mlp"})
         self.encoder = build_encoder(
-            config=self.encoder_config,
+            config={**self.encoder_config, "feature_dim": feature_dim},
             input_dim=self.input_dim,  # 输入维度
             hidden_dim=hidden_dim,    # 隐藏层维度
             latent_dim=latent_dim,    # 潜在维度
@@ -220,7 +220,7 @@ class ObservationModel(nn.Module):       # 观测模型类，继承自 PyTorch �
 
 
         #Transformer 需要额外的时间与 padding 信息
-        if self.encoder_config["type"] == "transformer":
+        if self.encoder_config.get("type") in {"transformer", "dual_axis_transformer", "multiscale_transformer"}:
           _, z_seq = self.encoder(
             x_in,
             delta_t=batch["delta_t"],

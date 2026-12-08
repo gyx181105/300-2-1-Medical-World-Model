@@ -96,7 +96,7 @@ body {
 
 button, select {
   cursor: pointer;
-  font: inherit;
+  font-family: inherit;
 }
 
 .panel {

@@ -315,7 +315,7 @@ export default function PatientCoursePage() {
                           type="button"
                           onClick={() => toggleFeature(key)}
                           className={
-                            "rounded px-2 py-1 text-[11px] border transition-colors " +
+                            "rounded px-1.5 py-0.5 text-[10px] leading-none border transition-colors " +
                             (on
                               ? "border-[#5445de]/40 bg-[#5445de]/10 text-[#5445de]"
                               : "border-border text-muted-foreground hover:text-foreground")

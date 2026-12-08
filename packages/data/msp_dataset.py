@@ -366,20 +366,104 @@ def normalize_batch(
     return result
 
 
+
+class NormalizedMSPDataset(Dataset):
+    """
+    预计算标准化特征的数据集。
+
+    设计原则：
+    1. 不修改原始 MSPDataset。
+    2. 保留原始数据，供 Data Diagnostics 使用。
+    3. 标准化参数仅来自训练集。
+    4. 每个患者只执行一次标准化。
+    5. 不改变患者划分及时间语义。
+    """
+
+    def __init__(
+        self,
+        dataset: MSPDataset,
+        normalizer: FeatureNormalizer,
+    ):
+        self.items = []
+
+        with torch.no_grad():
+
+            for item in dataset.items:
+
+                # 浅复制字典，避免修改原始数据集。
+                result = dict(item)
+
+                # 只计算一次 AFP log1p 和 z-score。
+                features = normalizer.transform(
+                    item["features"]
+                )
+
+                # 标准化之后重新屏蔽缺失值。
+                result["features"] = features.masked_fill(
+                    item["missing"].bool(),
+                    0.0,
+                )
+
+                self.items.append(result)
+
+    def __len__(self):
+        return len(self.items)
+
+    def __getitem__(self, index):
+        return self.items[index]
+
+
+def collate_normalized_trajectories(items):
+    """
+    对已经标准化的患者轨迹进行批处理。
+
+    这里只处理变长序列和 padding，
+    不再重复执行特征标准化。
+    """
+
+    batch = collate_trajectories(items)
+
+    # padding 位置也必须标记为缺失。
+    batch["missing"] = (
+        batch["missing"]
+        | (~batch["pad_mask"]).unsqueeze(-1)
+    )
+
+    batch["features"] = batch["features"].masked_fill(
+        batch["missing"],
+        0.0,
+    )
+
+    return batch
+
+
+
 # ============================================================
 # 6. 创建训练 DataLoader
 # ============================================================
+
 
 def create_msp_loaders(
     root: str | Path,
     batch_size: int = 32,
     seed: int = 42,
     max_visits: int = 24,
+    precompute_normalization: bool = True,
+    pin_memory: bool = False,
 ) -> dict:
+    """
+    创建 MSP 训练数据加载器。
 
-    trajectories = load_msp_trajectories(
-        root
-    )
+    precompute_normalization:
+        True  = 预计算标准化，减少重复计算。
+        False = 使用原有标准化方式，用于对照测试。
+
+    pin_memory:
+        CUDA 环境下可开启。
+        macOS / CPU 默认关闭。
+    """
+
+    trajectories = load_msp_trajectories(root)
 
     splits = split_patients(
         trajectories,
@@ -394,39 +478,11 @@ def create_msp_loaders(
         for name, items in splits.items()
     }
 
-    # 验证集、测试集不得参与参数拟合。
+    # 保持原有标准化计算方式不变，
+    # 避免已有 checkpoint 的标准化参数不一致。
     normalizer = fit_train_normalizer(
         datasets["train"]
     )
-
-    def collate(items):
-
-        batch = collate_trajectories(items)
-
-        return normalize_batch(
-            batch,
-            normalizer,
-        )
-
-    loaders = {}
-
-    for name, dataset in datasets.items():
-
-        loaders[name] = DataLoader(
-            dataset,
-            batch_size=batch_size,
-            shuffle=(name == "train"),
-            collate_fn=collate,
-
-            # MVP：先使用单进程加载，
-            # 兼容 macOS 和本地调试。
-            num_workers=0,
-
-            generator=(
-                torch.Generator()
-                .manual_seed(seed)
-            ),
-        )
 
     split_ids = {
         name: [
@@ -436,9 +492,59 @@ def create_msp_loaders(
         for name, items in splits.items()
     }
 
+    # Tensor 数据集已经建立，
+    # 释放原始 Pydantic 轨迹对象的引用。
+    del trajectories
+    del splits
+
+    def original_collate(items):
+
+        batch = collate_trajectories(items)
+
+        return normalize_batch(
+            batch,
+            normalizer,
+        )
+
+    if precompute_normalization:
+
+        loader_datasets = {
+            name: NormalizedMSPDataset(
+                dataset,
+                normalizer,
+            )
+            for name, dataset in datasets.items()
+        }
+
+        collate_fn = collate_normalized_trajectories
+
+    else:
+
+        loader_datasets = datasets
+        collate_fn = original_collate
+
+    loaders = {}
+
+    for name, dataset in loader_datasets.items():
+
+        loaders[name] = DataLoader(
+            dataset,
+            batch_size=batch_size,
+            shuffle=(name == "train"),
+            collate_fn=collate_fn,
+            num_workers=0,
+            pin_memory=pin_memory,
+            generator=(
+                torch.Generator()
+                .manual_seed(seed)
+            ),
+        )
+
     return {
+        # 保留原始数据集，兼容 Diagnostics。
         "datasets": datasets,
         "loaders": loaders,
         "normalizer": normalizer,
         "split_ids": split_ids,
     }
+

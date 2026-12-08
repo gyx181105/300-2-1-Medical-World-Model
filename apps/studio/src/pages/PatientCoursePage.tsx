@@ -13,7 +13,12 @@ import {
   YAxis,
 } from "recharts"
 
-import { fetchPatient, fetchPatientSummaries } from "@/lib/msp"
+import {
+  fetchPatient,
+  fetchPatientSummaries,
+  mspDatasetLabel,
+  mspDatasetPath,
+} from "@/lib/msp"
 import {
   MSP_FEATURE_KEYS,
   MSP_FEATURE_LABELS,
@@ -57,12 +62,14 @@ export default function PatientCoursePage() {
   const [highlightDay, setHighlightDay] = useState<number | null>(null)
 
   const summaries = useQuery({
-    queryKey: ["msp-v02-summaries"],
+    queryKey: ["msp-summaries", mspDatasetPath()],
     queryFn: fetchPatientSummaries,
     staleTime: 60_000,
   })
 
-  const patients = summaries.data ?? []
+  const patients = summaries.data?.patients ?? []
+  const cohortTotal = summaries.data?.total ?? patients.length
+  const listCapped = summaries.data?.capped ?? false
   const bclcOptions = useMemo(
     () => [...new Set(patients.map((p) => p.bclc_stage))].sort(),
     [patients],
@@ -87,15 +94,11 @@ export default function PatientCoursePage() {
   }, [patients, query, bclc, etiology])
 
   const paramId = params.get("id")
+  // Allow deep-link / typed IDs even when the list is capped.
   const selectedId =
-    (paramId && filtered.some((p) => p.patient_id === paramId)
-      ? paramId
-      : null) ??
-    (paramId && patients.some((p) => p.patient_id === paramId)
-      ? paramId
-      : null) ??
-    filtered[0]?.patient_id ??
-    patients[0]?.patient_id ??
+    paramId ||
+    filtered[0]?.patient_id ||
+    patients[0]?.patient_id ||
     ""
 
   useEffect(() => {
@@ -105,7 +108,7 @@ export default function PatientCoursePage() {
   }, [params, selectedId, setParams])
 
   const detail = useQuery({
-    queryKey: ["msp-v02-patient", selectedId],
+    queryKey: ["msp-patient", mspDatasetPath(), selectedId],
     queryFn: () => fetchPatient(selectedId),
     enabled: !!selectedId,
   })
@@ -148,7 +151,9 @@ export default function PatientCoursePage() {
   return (
     <div className="space-y-5">
       <header>
-        <div className="text-xs muted tracking-wider">MSP-V02 · RESEARCH ONLY</div>
+        <div className="text-xs muted tracking-wider">
+          {mspDatasetLabel()} · RESEARCH ONLY
+        </div>
         <h1 className="mt-2 text-2xl font-semibold tracking-tight">Patient Course</h1>
         <p className="mt-1 text-xs muted">
           合成 HCC 全病程浏览 · 特征趋势 + 治疗标注 · 对照 Simulation Lab
@@ -157,7 +162,7 @@ export default function PatientCoursePage() {
 
       {error && (
         <div role="alert" className="panel p-4 text-sm text-red-500">
-          {String(error)}。请确认 Vite 能访问 artifacts/msp-v02。
+          {String(error)}。请确认 Vite 能访问 {mspDatasetPath()}，并重启 Studio dev server。
         </div>
       )}
 
@@ -205,7 +210,9 @@ export default function PatientCoursePage() {
             <p className="text-[11px] muted">
               {summaries.isPending
                 ? "Loading cohort…"
-                : `${filtered.length} / ${patients.length} patients`}
+                : listCapped
+                  ? `${filtered.length} / ${patients.length} loaded · ${cohortTotal.toLocaleString()} total`
+                  : `${filtered.length} / ${patients.length} patients`}
             </p>
           </div>
 

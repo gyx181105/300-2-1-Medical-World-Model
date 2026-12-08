@@ -4,7 +4,22 @@ import type {
   MspTrajectory,
 } from "@/types/msp"
 
-const BASE = "/msp-v02"
+declare const __MSP_DATASET__: string
+
+const DATASET =
+  typeof __MSP_DATASET__ !== "undefined" ? __MSP_DATASET__ : "msp-v-10000"
+const BASE = `/${DATASET}`
+
+/** Cap list hydration so Studio stays usable on large cohorts. */
+const SUMMARY_LIMIT = 300
+
+export function mspDatasetLabel() {
+  return DATASET.toUpperCase()
+}
+
+export function mspDatasetPath() {
+  return `artifacts/${DATASET}`
+}
 
 async function getJson<T>(path: string): Promise<T> {
   const response = await fetch(BASE + path, { cache: "no-store" })
@@ -50,10 +65,22 @@ export function toSummary(traj: MspTrajectory): MspPatientSummary {
   }
 }
 
-export async function fetchPatientSummaries(): Promise<MspPatientSummary[]> {
+export type PatientSummaryResult = {
+  patients: MspPatientSummary[]
+  total: number
+  loaded: number
+  capped: boolean
+}
+
+export async function fetchPatientSummaries(): Promise<PatientSummaryResult> {
   const manifest = await fetchManifest()
-  const trajectories = await Promise.all(
-    manifest.patient_ids.map((id) => fetchPatient(id)),
-  )
-  return trajectories.map(toSummary)
+  const ids = manifest.patient_ids
+  const selected = ids.slice(0, SUMMARY_LIMIT)
+  const trajectories = await Promise.all(selected.map((id) => fetchPatient(id)))
+  return {
+    patients: trajectories.map(toSummary),
+    total: ids.length,
+    loaded: selected.length,
+    capped: selected.length < ids.length,
+  }
 }

@@ -5,12 +5,13 @@ import { defineConfig } from "vite"
 import react from "@vitejs/plugin-react"
 import tailwindcss from "@tailwindcss/vite"
 
-const mspRoot = path.resolve(import.meta.dirname, "../../artifacts/msp-v02")
+/** Active synthetic cohort for Patient Course (must exist under artifacts/). */
+const MSP_DATASET = "msp-v-10000"
+const mspRoot = path.resolve(import.meta.dirname, `../../artifacts/${MSP_DATASET}`)
+const mspMount = `/${MSP_DATASET}`
 
-function serveMspV02(
-  middlewares: Connect.Server,
-): void {
-  middlewares.use("/msp-v02", (req, res, next) => {
+function serveMspDataset(middlewares: Connect.Server): void {
+  middlewares.use(mspMount, (req, res, next) => {
     const raw = (req.url ?? "/").split("?")[0] || "/"
     const relative = decodeURIComponent(raw.replace(/^\/+/, ""))
     if (!relative || relative.includes("..")) {
@@ -35,14 +36,19 @@ function serveMspV02(
   })
 }
 
-function mspV02StaticPlugin(): Plugin {
+function mspStaticPlugin(): Plugin {
   return {
-    name: "msp-v02-static",
+    name: "msp-static",
     configureServer(server: ViteDevServer) {
-      serveMspV02(server.middlewares)
+      if (!fs.existsSync(mspRoot)) {
+        console.warn(
+          `[msp-static] missing dataset dir: ${mspRoot} (Patient Course will fail)`,
+        )
+      }
+      serveMspDataset(server.middlewares)
     },
     configurePreviewServer(server: PreviewServer) {
-      serveMspV02(server.middlewares)
+      serveMspDataset(server.middlewares)
     },
   }
 }
@@ -51,13 +57,17 @@ export default defineConfig({
   plugins: [
     react(),
     tailwindcss(),
-    mspV02StaticPlugin(),
+    mspStaticPlugin(),
   ],
 
   resolve: {
     alias: {
       "@": path.resolve(import.meta.dirname, "./src"),
     },
+  },
+
+  define: {
+    __MSP_DATASET__: JSON.stringify(MSP_DATASET),
   },
 
   server: {

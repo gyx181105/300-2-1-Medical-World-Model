@@ -156,19 +156,52 @@ class DynamicsModel(nn.Module):
     # 2. 提取冻结的患者状态
     # ==================================================
 
+    
     @torch.no_grad()
     def encode_states(
         self,
         batch: dict,
     ) -> torch.Tensor:
+        """
+        提取冻结的患者潜在状态。
+
+        如果 batch 包含预计算状态，
+        则直接使用缓存。
+
+        否则执行原有 Observation Encoder。
+        """
 
         self.observation.eval()
 
+        cached = batch.get("cached_states")
+
+        if cached is not None:
+
+            expected_shape = (
+                batch["features"].shape[0],
+                batch["features"].shape[1],
+                self.latent_dim,
+            )
+
+            if tuple(cached.shape) != expected_shape:
+                raise ValueError(
+                    "Cached latent state shape mismatch"
+                )
+
+            if cached.device != batch["features"].device:
+                raise ValueError(
+                    "Cached latent state device mismatch"
+                )
+
+            return cached.detach()
+
+        # 保留原有历史治疗时间语义。
         aligned = self.align_history(batch)
 
         return self.observation.encode(
             aligned
         ).detach()
+
 
     # ==================================================
     # 3. 多步状态推演

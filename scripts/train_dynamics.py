@@ -53,6 +53,38 @@ from scripts.train_observation import (
     move_batch,
 )
 
+from packages.training.latent_cache import LatentStateCache
+
+from torch.utils.data import DataLoader
+
+class CachedLatentLoader:
+    """
+    包装原有 DataLoader。
+
+    不改变原始 DataLoader 的 shuffle 机制。
+    每次迭代只增加 cached_states 字段。
+    """
+
+    def __init__(self, loader, cache):
+
+        self.loader = loader
+
+        self.cache = cache
+
+    def __len__(self):
+
+        return len(self.loader)
+
+    def __iter__(self):
+
+        for batch in self.loader:
+
+            batch["cached_states"] = (
+                self.cache.get(batch)
+            )
+
+            yield batch
+
 
 def train_epoch(
     model,
@@ -192,6 +224,11 @@ def main():
         action="store_true",
         help="在训练开始时说明流程；每轮仍只打印一行状态",
     )
+    parser.add_argument(
+    "--latent-cache",
+    action="store_true",
+    help="预计算冻结 Encoder 的潜在状态",
+)
     args = parser.parse_args()
     started = time.perf_counter()
     print("[01 初始化] MWM-D：加载并冻结 Observation，仅优化 Dynamics", flush=True)
@@ -375,6 +412,8 @@ def main():
         "feature_keys": list(
             CLINICAL_FEATURE_KEYS
         ),
+        "latent_cache": args.latent_cache,
+        "latent_cache_summary": latent_cache_summary,
     }
 
     save_json(
@@ -556,6 +595,95 @@ def main():
     )
 
     model.to(device)
+
+    cache_report = {}
+
+    if args.latent_cache:
+
+        print(
+            "[03.1 Latent Cache] "
+            "Precomputing frozen observation states",
+            flush=True,
+        )
+
+        for split_name in ("train", "val"):
+
+            original_loader = loaders[split_name]
+
+            # 独立构建一个顺序 DataLoader。
+            # 不消耗正式训练 DataLoader 的随机生成器，
+            # 保持原有 shuffle 顺序。
+            cache_loader = DataLoader(
+                original_loader.dataset,
+                batch_size=args.batch_size,
+                shuffle=False,
+                num_workers=0,
+                collate_fn=original_loader.collate_fn,
+                generator=torch.Generator().manual_seed(seed),
+            )
+
+            cache = LatentStateCache().build(
+                model=model,
+                loader=cache_loader,
+                device=device,
+                split_name=split_name,
+            )
+
+            # 使用不同批次大小检查有效位置的数值一致性。
+            check_loader = DataLoader(
+                original_loader.dataset,
+                batch_size=max(1, args.batch_size // 2),
+                shuffle=False,
+                num_workers=0,
+                collate_fn=original_loader.collate_fn,
+                generator=torch.Generator().manual_seed(seed),
+            )
+
+            with torch.no_grad():
+
+                for index, batch in enumerate(check_loader):
+
+                    cached = cache.get(batch).to(device)
+
+                    device_batch = move_batch(
+                        batch,
+                        device,
+                    )
+
+                    direct = model.encode_states(
+                        device_batch
+                    )
+
+                    valid = device_batch["pad_mask"].bool()
+
+                    torch.testing.assert_close(
+                        cached[valid],
+                        direct[valid],
+                        rtol=1e-4,
+                        atol=1e-5,
+                    )
+
+                    # 初步检查前三个批次。
+                    if index >= 2:
+                        break
+
+            loaders[split_name] = CachedLatentLoader(
+                original_loader,
+                cache,
+            )
+
+            cache_report[split_name] = cache.summary()
+
+        save_json(
+            args.out / "latent_cache.json",
+            cache_report,
+        )
+
+        print(
+            "[Latent Cache] Consistency check passed",
+            flush=True,
+        )
+
 
     print("[07 测试评价] 测试集不参与训练或权重选择；评价多步预测及临床指标", flush=True)
     test = evaluate_dynamics(

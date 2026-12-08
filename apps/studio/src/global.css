@@ -298,3 +298,20 @@ table {
     @apply font-sans;
   }
 }
+/* Training charts: neutral hierarchy, muted blue for validation, red reserved for errors. */
+:root {
+  --training-train: #52525b;
+  --training-val: #356b9b;
+  --training-baseline: #85858d;
+  --training-score: #34796f;
+  --training-clinical: #82734f;
+}
+.dark {
+  --training-train: #d4d4d8;
+  --training-val: #8ab8e5;
+  --training-baseline: #92929b;
+  --training-score: #82b9ad;
+  --training-clinical: #c5b58c;
+}
+
+.dark { --sidebar-primary: var(--foreground); --sidebar-primary-foreground: var(--background); }

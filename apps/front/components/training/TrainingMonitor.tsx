@@ -142,10 +142,9 @@ export function TrainingMonitor() {
     <div className="flex w-full flex-col gap-6">
       <header className="flex flex-wrap items-end justify-between gap-3">
         <div className="min-w-0">
-          <h1 className="font-serif text-3xl font-semibold tracking-tight">Training · 训练监控</h1>
+          <h1 className="text-2xl font-semibold tracking-tight">Training · 训练监控</h1>
           <p className="mt-1.5 max-w-3xl text-sm text-muted-foreground">
-            读取 `/api/v1/training/live` 并每 {POLL_MS / 1000}s 刷新：训练中每个 epoch 原子更新一次
-            `train_progress.json`；完成后回退读取 `train_meta.json`。这是本地训练观测，不是 W&B 云端。
+            实时查看本地训练进度、验证指标与模型权重。每 {POLL_MS / 1000}s 自动刷新。
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -244,13 +243,13 @@ export function TrainingMonitor() {
             </div>
             {history.length > 0 ? (
               <div
-                className="h-80 w-full"
+                className="h-96 w-full"
                 role="img"
                 aria-label={`训练/验证损失与方向准确率曲线，共 ${history.length} 个 epoch${bestEpoch ? `，最佳 epoch 为 ${bestEpoch}` : ""}`}
               >
                 <ResponsiveContainer width="100%" height="100%">
                   <LineChart data={history} margin={{ top: 12, right: 16, left: 0, bottom: 8 }}>
-                    <CartesianGrid stroke="var(--border)" strokeDasharray="3 3" />
+                    <CartesianGrid stroke="var(--border)" strokeDasharray="3 6" vertical={false} />
                     <XAxis
                       dataKey="epoch"
                       type="number"
@@ -287,8 +286,8 @@ export function TrainingMonitor() {
                       />
                     ) : null}
                     <Legend wrapperStyle={{ fontSize: 12 }} />
-                    <Line yAxisId="loss" isAnimationActive={false} type="linear" dataKey="train_loss" name="train_loss" stroke="var(--chart-history)" strokeWidth={2} dot={false} connectNulls />
-                    <Line yAxisId="loss" isAnimationActive={false} type="linear" dataKey="val_loss" name="val_loss" stroke="var(--chart-forecast)" strokeWidth={2} strokeDasharray="5 4" dot={false} connectNulls />
+                    <Line yAxisId="loss" isAnimationActive={false} type="linear" dataKey="train_loss" name="train_loss" stroke="var(--training-train)" strokeWidth={2} dot={false} connectNulls />
+                    <Line yAxisId="loss" isAnimationActive={false} type="linear" dataKey="val_loss" name="val_loss" stroke="var(--training-val)" strokeWidth={2} strokeDasharray="5 4" dot={false} connectNulls />
                     {hasAcc ? (
                       <Line
                         yAxisId="acc"
@@ -296,7 +295,7 @@ export function TrainingMonitor() {
                         type="linear"
                         dataKey="val_acc"
                         name="val_acc (direction)"
-                        stroke="var(--chart-scenario-two)"
+                        stroke="var(--training-score)"
                         strokeWidth={2}
                         dot={false}
                         connectNulls

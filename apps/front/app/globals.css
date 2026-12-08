@@ -5,8 +5,8 @@
 @custom-variant dark (&:is(.dark *));
 
 :root {
-  --primary: #5445de;
-  --primary-container: #eeecfb;
+  --primary: #27272a;
+  --primary-container: #f4f4f5;
   --on-primary: #ffffff;
   --tertiary: #0f766e;
   --tertiary-container: #ccfbf1;
@@ -125,7 +125,7 @@
   --input: var(--outline-variant);
   --ring: var(--primary);
   --chart-history: #0f766e;
-  --chart-forecast: #5445de;
+  --chart-forecast: #27272a;
   --chart-observed: #64748b;
   --chart-baseline: #b45309;
   --chart-scenario-one: #1d4ed8;
@@ -138,25 +138,25 @@
 
 .dark {
   color-scheme: dark;
-  --background: #0c111b;
-  --foreground: #e5eaf3;
+  --background: #141416;
+  --foreground: #ededee;
   --surface: var(--background);
-  --surface-lowest: #141c29;
-  --surface-low: #1c2738;
-  --surface-high: #28364b;
+  --surface-lowest: #1c1c1f;
+  --surface-low: #252528;
+  --surface-high: #303034;
   --on-surface: var(--foreground);
-  --on-surface-variant: #aab8cd;
+  --on-surface-variant: #a1a1aa;
   --outline: #8091ab;
-  --outline-variant: #334155;
-  --primary: #b2a7ff;
-  --primary-container: #30294f;
-  --on-primary: #191329;
+  --outline-variant: #3f3f46;
+  --primary: #e4e4e7;
+  --primary-container: #27272a;
+  --on-primary: #18181b;
   --primary-foreground: var(--on-primary);
   --tertiary: #5eead4;
   --tertiary-container: #103d3a;
   --error: #fda4af;
   --error-container: #4a2030;
-  --secondary: #334155;
+  --secondary: #3f3f46;
   --secondary-foreground: #f1f5f9;
   --card: var(--surface-lowest);
   --card-foreground: var(--foreground);
@@ -179,8 +179,8 @@
   --sidebar-border: var(--outline-variant);
   --sidebar-ring: var(--primary);
   --chart-history: #5eead4;
-  --chart-forecast: #b2a7ff;
-  --chart-observed: #aab8cd;
+  --chart-forecast: #e4e4e7;
+  --chart-observed: #a1a1aa;
   --chart-baseline: #fbbf24;
   --chart-scenario-one: #60a5fa;
   --chart-scenario-two: #f9a8d4;
@@ -200,4 +200,20 @@
   html {
     @apply font-sans;
   }
+}
+
+/* Training charts: neutral hierarchy, muted blue for validation, red reserved for errors. */
+:root {
+  --training-train: #52525b;
+  --training-val: #356b9b;
+  --training-baseline: #85858d;
+  --training-score: #34796f;
+  --training-clinical: #82734f;
+}
+.dark {
+  --training-train: #d4d4d8;
+  --training-val: #8ab8e5;
+  --training-baseline: #92929b;
+  --training-score: #82b9ad;
+  --training-clinical: #c5b58c;
 }

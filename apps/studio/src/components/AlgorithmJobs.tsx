@@ -639,9 +639,9 @@ export default function AlgorithmJobs({ onInspect }: { onInspect?: (id: string) 
           <ResponsiveContainer width="100%" height={240}>
             <LineChart data={metrics.data.history}>
               <XAxis dataKey="epoch" /><YAxis /><Tooltip /><Legend />
-              <Line dataKey="train_loss" name="Train objective" stroke="#2563eb" dot={false} />
-              <Line dataKey="val_loss" name="Validation objective" stroke="#dc2626" dot={false} />
-              <Line dataKey="train_clinical_loss" name="Clinical loss" stroke="#0d9488" dot={false} />
+              <Line dataKey="train_loss" name="Train objective" stroke="var(--training-train)" dot={false} />
+              <Line dataKey="val_loss" name="Validation objective" stroke="var(--training-val)" strokeDasharray="5 4" dot={false} />
+              <Line dataKey="train_clinical_loss" name="Clinical loss" stroke="var(--training-clinical)" dot={false} />
             </LineChart>
           </ResponsiveContainer>
         ) : <p className="text-xs muted">Waiting for recorded epochs.</p>}

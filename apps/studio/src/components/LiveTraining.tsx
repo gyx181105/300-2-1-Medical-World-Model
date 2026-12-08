@@ -41,29 +41,18 @@ type Series = { key: string; name: string; color: string; dash?: string; yAxisId
 
 const BASE = "/api/v1/algorithm-jobs/live/training"
 
-/** Tech console palette — violet / rose / cyan on dark panels. */
+/** Shared semantic chart tokens, responsive to light/dark mode. */
 const CHART = {
-  train: "#818cf8",
-  val: "#fb7185",
-  baseline: "#94a3b8",
-  lift: "#2dd4bf",
-  latent: "#2dd4bf",
-  single: "#818cf8",
-  clinical: "#a78bfa",
-  gap: "#fb7185",
-  grid: "rgba(148, 163, 184, 0.14)",
-  tick: "#94a3b8",
-  best: "#38bdf8",
+  train: "var(--training-train)", val: "var(--training-val)",
+  baseline: "var(--training-baseline)", lift: "var(--training-score)",
+  latent: "var(--training-score)", single: "var(--training-train)",
+  clinical: "var(--training-clinical)", gap: "var(--training-val)",
+  grid: "var(--border)", tick: "var(--muted-foreground)", best: "var(--muted-foreground)",
 } as const
 
 const TOOLTIP_STYLE = {
-  background: "rgba(15, 23, 42, 0.92)",
-  color: "#e2e8f0",
-  border: "1px solid rgba(129, 140, 248, 0.35)",
-  borderRadius: 8,
-  fontSize: 12,
-  fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
-  boxShadow: "0 0 0 1px rgba(45, 212, 191, 0.08), 0 12px 32px rgba(0,0,0,0.45)",
+  background: "var(--popover)", color: "var(--popover-foreground)",
+  border: "1px solid var(--border)", borderRadius: 6, fontSize: 12,
 }
 
 const CONFIG_ORDER = [
@@ -182,27 +171,27 @@ function Stat({
 }) {
   const toneClass =
     tone === "brand"
-      ? "border-[#5445de]/25 bg-[#5445de]/[0.06]"
+      ? "border-border bg-card"
       : tone === "danger"
-        ? "border-[#e11d48]/25 bg-[#e11d48]/[0.06]"
+        ? "border-border bg-card"
         : tone === "ok"
-          ? "border-[#0f766e]/25 bg-[#0f766e]/[0.06]"
+          ? "border-border bg-card"
           : "border-border/80 bg-muted/20"
   const accent =
     tone === "brand"
-      ? "bg-[#5445de]"
+      ? "bg-foreground"
       : tone === "danger"
         ? "bg-[#e11d48]"
         : tone === "ok"
-          ? "bg-[#0f766e]"
+          ? "bg-foreground"
           : "bg-muted-foreground/30"
   const valueTone =
     tone === "brand"
-      ? "text-[#5445de] dark:text-[#a5a0f0]"
+      ? "text-foreground"
       : tone === "danger"
         ? "text-[#e11d48]"
         : tone === "ok"
-          ? "text-[#0f766e] dark:text-[#5eead4]"
+          ? "text-foreground"
           : ""
   return (
     <div className={"relative overflow-hidden rounded-xl border p-3.5 " + toneClass}>
@@ -344,7 +333,7 @@ export default function LiveTraining() {
       name: "TMP · Temporal",
       value: numeric(last?.train_time_loss),
       weight: tw,
-      color: "#d97706",
+      color: "var(--training-clinical)",
     },
   ]
   const contributions = terms.map((term) =>
@@ -539,14 +528,14 @@ export default function LiveTraining() {
         <>
           <div className="flex flex-wrap items-center gap-2.5">
             <strong className="tracking-tight">{basename(active.out)}</strong>
-            <span className="rounded-full bg-[#5445de]/10 px-2.5 py-0.5 text-[11px] font-medium text-[#5445de]">
+            <span className="rounded-full bg-foreground/10 px-2.5 py-0.5 text-[11px] font-medium text-foreground">
               {active.stage} · {active.architecture}
             </span>
             <span
               className={
                 "rounded-full px-2.5 py-0.5 text-[11px] font-medium " +
                 (active.status === "running"
-                  ? "bg-[#0f766e]/10 text-[#0f766e]"
+                  ? "bg-muted text-foreground"
                   : "bg-muted muted")
               }
             >
@@ -622,7 +611,7 @@ export default function LiveTraining() {
             </div>
             <div className="h-1.5 overflow-hidden rounded-full bg-muted">
               <div
-                className="h-full rounded-full bg-[#5445de] transition-[width] duration-500"
+                className="h-full rounded-full bg-foreground transition-[width] duration-500"
                 style={{
                   width: `${Math.min(100, (progressEpoch / Math.max(1, progressMax)) * 100)}%`,
                 }}
@@ -885,7 +874,7 @@ export default function LiveTraining() {
                 ) : null}
                 <pre
                   ref={logRef}
-                  className="max-h-[22rem] min-h-[12rem] overflow-auto whitespace-pre-wrap break-all bg-black/20 p-4 font-mono text-[11px] leading-relaxed"
+                  className="max-h-[22rem] min-h-[12rem] overflow-auto whitespace-pre-wrap break-all bg-muted/40 p-4 font-mono text-[11px] leading-relaxed"
                 >
                   {log.isPending
                     ? "Loading log…"

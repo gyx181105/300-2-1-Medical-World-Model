@@ -27,10 +27,10 @@ PROCESSES = {}
 
 class JobConfig(BaseModel):
     stage: Literal["observation", "dynamics"] = "dynamics"
-    encoder: Literal["gru", "mlp", "lstm"] = "gru"
+    encoder: Literal["gru", "mlp", "lstm", "transformer", "dual_axis_transformer", "multiscale_transformer"] = "gru"
     decoder: Literal["mlp", "linear"] = "mlp"
     mask_ratio: float = Field(0.2, gt=0, lt=1)
-    algorithm: Literal["mlp", "residual", "time_gated_residual", "neural_ode"] = "mlp"
+    algorithm: Literal["mlp", "residual", "time_gated_residual", "neural_ode", "multiscale"] = "mlp"
     gate: Literal["linear", "log", "exponential"] = "exponential"
     tau_days: float = Field(30, gt=0, le=3650)
     step_days: float = Field(30.0, gt=0, le=3650, allow_inf_nan=False)
@@ -116,7 +116,7 @@ def verify_result(job):
         c = job["config"]
         if c.get("stage") == "observation":
             return (config.get("model") == report.get("model") == "MWM-O"
-                    and config.get("encoder_config") == {"type": c["encoder"]}
+                    and (config.get("encoder_config") or {}).get("type") == c["encoder"]
                     and config.get("decoder_config") == {"type": c["decoder"]}
                     and all(config.get(k) == c[k] for k in ("epochs", "batch_size", "lr", "patience", "mask_ratio"))
                     and (out / "best.pt").is_file())
@@ -442,9 +442,9 @@ def metrics(job_id: str):
 
 @router.get("/registry")
 def registry():
-    return {"algorithms": ["mlp", "residual", "time_gated_residual", "neural_ode"],
+    return {"algorithms": ["mlp", "residual", "time_gated_residual", "neural_ode", "multiscale"],
             "gates": ["linear", "log", "exponential"],
-            "encoders": ["gru", "mlp", "lstm"], "decoders": ["mlp", "linear"]}
+            "encoders": ["gru", "mlp", "lstm", "transformer", "dual_axis_transformer", "multiscale_transformer"], "decoders": ["mlp", "linear"]}
 
 
 def all_jobs():

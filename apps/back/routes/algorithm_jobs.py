@@ -341,12 +341,12 @@ def live_training_metrics(run_id: str):
         row = json.loads((LIVE_ROOT / (run_id + ".json")).read_text())
     except (OSError, ValueError):
         raise HTTPException(404, "Run not found")
-    result = {"history": [], "report": None}
+    result = {"history": [], "report": None, "config": None}
     out = Path(row["out"]).resolve()
     # Only serve artifacts inside the project artifact directory.
     if not out.is_relative_to(ARTIFACTS_DIR.resolve()):
         raise HTTPException(400, "Live output must be inside artifacts")
-    for key, name in (("history", "history.json"), ("report", "evaluation.json")):
+    for key, name in (("history", "history.json"), ("report", "evaluation.json"), ("config", "config.json")):
         try:
             result[key] = json.loads((out / name).read_text())
         except (OSError, ValueError):

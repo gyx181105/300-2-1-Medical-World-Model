@@ -392,6 +392,11 @@ def evaluate(
 # 4. 主训练流程
 # ============================================================
 
+from packages.training.live_monitor import LiveTraining, monitored_main, atomic_json
+
+live_monitor = LiveTraining("observation")
+
+
 def main():
 
     parser = argparse.ArgumentParser(
@@ -486,6 +491,7 @@ def main():
         parents=True,
         exist_ok=True,
     )
+    live_monitor.start(args)
 
     # --------------------------------------------------------
     # 加载 MSP 数据集
@@ -655,7 +661,7 @@ def main():
             "best": improved,
         })
 
-        save_json(
+        atomic_json(
             args.out / "history.json",
             history,
         )
@@ -798,4 +804,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    monitored_main(main, live_monitor)

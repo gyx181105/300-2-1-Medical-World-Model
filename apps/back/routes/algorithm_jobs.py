@@ -10,6 +10,8 @@ import subprocess
 import sys
 import threading
 import uuid
+import time
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal
 
@@ -89,10 +91,18 @@ def progress(job):
     return {**job, "epoch": epoch, "max_epochs": job["config"]["epochs"]}
 
 
+def report_id(job):
+    return job.get("report_id", job["id"])
+
+
+def now():
+    return datetime.now(timezone.utc).isoformat()
+
+
 def verify_result(job):
     if job.get("kind") == "benchmark":
         try:
-            report = json.loads((ARTIFACTS_DIR / "benchmarks" / (job["id"] + ".json")).read_text())
+            report = json.loads((ARTIFACTS_DIR / "benchmarks" / (report_id(job) + ".json")).read_text())
             c = job["config"]
             return (report["model"] == ("MWM-O" if c["stage"] == "observation" else "MWM-D")
                     and report["split"] == c["split"] and report["run"] == c["run"]
@@ -143,6 +153,10 @@ def load(job_id):
                 "completed" if proc.returncode == 0 and
                 verify_result(job) else "failed")
             PROCESSES.pop(job_id)
+            if job.get("kind") == "benchmark":
+                job["finished_at"] = now()
+                if job.get("started_at"):
+                    job["elapsed_seconds"] = max(0, (datetime.fromisoformat(job["finished_at"]) - datetime.fromisoformat(job["started_at"])).total_seconds())
             save(job)
     return progress(job)
 
@@ -196,7 +210,7 @@ def create_benchmark(config: BenchmarkConfig):
         raise HTTPException(400, "Completed checkpoint required")
     with LOCK:
         job = {"id": "benchmark-job-" + uuid.uuid4().hex, "kind": "benchmark",
-               "status": "created", "config": config.model_dump()}
+               "status": "created", "created_at": now(), "config": config.model_dump()}
         save(job)
         return job
 
@@ -204,7 +218,9 @@ def create_benchmark(config: BenchmarkConfig):
 def start_benchmark(job):
     c = BenchmarkConfig(**job["config"])
     run, data = source(c.run), source(c.data)
-    out = ARTIFACTS_DIR / "benchmarks" / (job["id"] + ".json")
+    job["started_at"] = now()
+    job["report_id"] = c.run + "-" + c.split + "-" + datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "-" + job["id"][-8:]
+    out = ARTIFACTS_DIR / "benchmarks" / (report_id(job) + ".json")
     if out.exists():
         raise HTTPException(409, "Output already exists")
     script = "benchmark_observation.py" if c.stage == "observation" else "benchmark_dynamics.py"
@@ -220,9 +236,66 @@ def start_benchmark(job):
                 stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
     except OSError as exc:
         job["status"] = "failed"
+        job["finished_at"] = now()
         save(job)
         raise HTTPException(500, "Unable to start benchmark") from exc
     return job
+
+
+class BenchmarkBatch(BaseModel):
+    stage: Literal["observation", "dynamics"]
+    runs: list[str] = Field(min_length=1, max_length=20)
+    data: str
+    split: Literal["val", "test"] = "val"
+    device: Literal["auto", "cpu", "mps", "cuda"] = "auto"
+
+
+def run_batch(ids):
+    for job_id in ids:
+        while True:
+            with LOCK:
+                job = load(job_id)
+                if job["status"] != "queued":
+                    break
+                active = all_jobs()["jobs"]
+                if any(j["status"] == "unknown" for j in active):
+                    job["status"] = "failed"
+                    job["finished_at"] = now()
+                    job["error"] = "Manual recovery required"
+                    save(job)
+                    break
+                if not any(j["status"] in ("running", "stopping") for j in active):
+                    try:
+                        start_benchmark(job)
+                    except Exception as exc:
+                        job["status"] = "failed"
+                        job["finished_at"] = now()
+                        job["error"] = str(exc)
+                        save(job)
+                    break
+            time.sleep(0.5)
+        while True:
+            with LOCK:
+                if load(job_id)["status"] not in ("running", "stopping"):
+                    break
+            time.sleep(0.5)
+
+
+@router.post("/benchmark/batch")
+def create_batch(config: BenchmarkBatch):
+    with LOCK:
+        if any(j["status"] in ("running", "stopping", "unknown", "queued") for j in all_jobs()["jobs"]):
+            raise HTTPException(409, "Another job is active or queued")
+        configs = [BenchmarkConfig(stage=config.stage, run=r, data=config.data, split=config.split, device=config.device) for r in dict.fromkeys(config.runs)]
+        available = benchmark_sources()
+        if config.data not in available["datasets"] or any(not any(r["id"] == c.run and r["stage"] == c.stage for r in available["runs"]) for c in configs):
+            raise HTTPException(400, "Invalid dataset or checkpoint")
+        records = [create_benchmark(c) for c in configs]
+        for job in records:
+            job["status"] = "queued"
+            save(job)
+        threading.Thread(target=run_batch, args=([j["id"] for j in records],), daemon=True).start()
+        return {"jobs": records}
 
 
 @router.get("/{job_id}/metrics")
@@ -281,7 +354,7 @@ def start(job_id: str):
         job = load(job_id)
         if job["status"] != "created":
             raise HTTPException(409, "Only new jobs can start")
-        if any(j["status"] in ("running", "stopping", "unknown") for j in all_jobs()["jobs"]):
+        if any(j["status"] in ("running", "stopping", "unknown", "queued") for j in all_jobs()["jobs"]):
             raise HTTPException(409, "Another job is active or requires manual recovery")
         if job.get("kind") == "benchmark":
             return start_benchmark(job)

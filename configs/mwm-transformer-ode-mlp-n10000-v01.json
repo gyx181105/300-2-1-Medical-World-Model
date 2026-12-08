@@ -23,18 +23,19 @@
     }
   },
   "observation": {
-    "epochs": 300,
-    "batch_size": 32,
+    "epochs": 100,
+    "batch_size": 64,
     "lr": 0.001,
-    "patience": 50,
+    "patience": 15,
     "mask_ratio": 0.2
   },
   "dynamics": {
-    "epochs": 300,
-    "batch_size": 32,
+    "epochs": 100,
+    "batch_size": 64,
     "lr": 0.001,
-    "patience": 50,
-    "rollout_steps": 3
+    "patience": 15,
+    "rollout_steps": 3,
+    "latent_cache": true
   },
   "loss": {
     "clinical_weight": 0.1,

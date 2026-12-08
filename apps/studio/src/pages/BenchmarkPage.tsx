@@ -36,7 +36,7 @@ function parseBenchmarkTab(value: string | null): BenchmarkTab {
 function parseReportIds(params: URLSearchParams): string[] {
   const multi = params.get("reports")
   if (multi) {
-    return [...new Set(multi.split(",").map((id) => id.trim()).filter(Boolean))].slice(0, 5)
+    return [...new Set(multi.split(",").map((id) => id.trim()).filter(Boolean))].slice(0, 6)
   }
   const single = params.get("report")
   return single ? [single] : []
@@ -156,7 +156,7 @@ export default function BenchmarkPage() {
     const ids = (Array.isArray(reports) ? reports : reports ? [reports] : [])
       .map((id) => id.trim())
       .filter(Boolean)
-      .slice(0, 5)
+      .slice(0, 6)
     const nextParams = new URLSearchParams()
     nextParams.set("tab", next)
     if (ids.length === 1) nextParams.set("report", ids[0])

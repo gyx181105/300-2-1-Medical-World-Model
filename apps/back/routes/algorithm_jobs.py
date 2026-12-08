@@ -54,7 +54,7 @@ def source(name):
 
 
 def record_path(job_id):
-    if not re.fullmatch(r"mwm-[od]-job-[0-9a-f]{32}", job_id):
+    if not re.fullmatch(r"(?:mwm-[od]-job|benchmark-job)-[0-9a-f]{32}", job_id):
         raise HTTPException(404, "Job not found")
     return ROOT / (job_id + ".json")
 
@@ -76,6 +76,8 @@ def fingerprint(path):
 
 
 def progress(job):
+    if job.get("kind") == "benchmark":
+        return job
     path = ARTIFACTS_DIR / job["id"] / "history.json"
     epoch = 0
     try:
@@ -88,6 +90,15 @@ def progress(job):
 
 
 def verify_result(job):
+    if job.get("kind") == "benchmark":
+        try:
+            report = json.loads((ARTIFACTS_DIR / "benchmarks" / (job["id"] + ".json")).read_text())
+            c = job["config"]
+            return (report["model"] == ("MWM-O" if c["stage"] == "observation" else "MWM-D")
+                    and report["split"] == c["split"] and report["run"] == c["run"]
+                    and bool(report["provenance"]["protocol_id"]))
+        except (OSError, ValueError, KeyError, TypeError):
+            return False
     out = ARTIFACTS_DIR / job["id"]
     try:
         config = json.loads((out / "config.json").read_text())
@@ -152,6 +163,68 @@ def observations():
     return {"runs": runs}
 
 
+class BenchmarkConfig(BaseModel):
+    stage: Literal["observation", "dynamics"]
+    run: str
+    data: str
+    split: Literal["val", "test"] = "val"
+    device: Literal["auto", "cpu", "mps", "cuda"] = "auto"
+
+
+@router.get("/benchmark/sources")
+def benchmark_sources():
+    runs, datasets = [], []
+    for path in sorted(ARTIFACTS_DIR.iterdir()) if ARTIFACTS_DIR.is_dir() else []:
+        if path.is_symlink() or not path.is_dir():
+            continue
+        if (path / "manifest.json").is_file():
+            datasets.append(path.name)
+        try:
+            c = json.loads((path / "config.json").read_text())
+            if c.get("model") in ("MWM-O", "MWM-D") and (path / "best.pt").is_file() and (path / "evaluation.json").is_file():
+                runs.append({"id": path.name, "stage": "observation" if c["model"] == "MWM-O" else "dynamics"})
+        except (OSError, ValueError, AttributeError):
+            continue
+    return {"runs": runs, "datasets": datasets}
+
+
+@router.post("/benchmark/create")
+def create_benchmark(config: BenchmarkConfig):
+    source(config.data)
+    source(config.run)
+    if not any(r["id"] == config.run and r["stage"] == config.stage for r in benchmark_sources()["runs"]):
+        raise HTTPException(400, "Completed checkpoint required")
+    with LOCK:
+        job = {"id": "benchmark-job-" + uuid.uuid4().hex, "kind": "benchmark",
+               "status": "created", "config": config.model_dump()}
+        save(job)
+        return job
+
+
+def start_benchmark(job):
+    c = BenchmarkConfig(**job["config"])
+    run, data = source(c.run), source(c.data)
+    out = ARTIFACTS_DIR / "benchmarks" / (job["id"] + ".json")
+    if out.exists():
+        raise HTTPException(409, "Output already exists")
+    script = "benchmark_observation.py" if c.stage == "observation" else "benchmark_dynamics.py"
+    cmd = [sys.executable, "-u", str(PROJECT_ROOT / "scripts" / script),
+           "--run", str(run), "--data", str(data), "--out", str(out),
+           "--split", c.split, "--device", c.device]
+    job["status"] = "running"
+    save(job)
+    try:
+        with (ROOT / (job["id"] + ".log")).open("xb") as log:
+            PROCESSES[job["id"]] = subprocess.Popen(cmd, cwd=PROJECT_ROOT,
+                env=dict(os.environ, PYTHONPATH=str(PROJECT_ROOT)), stdout=log,
+                stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
+    except OSError as exc:
+        job["status"] = "failed"
+        save(job)
+        raise HTTPException(500, "Unable to start benchmark") from exc
+    return job
+
+
 @router.get("/{job_id}/metrics")
 def metrics(job_id: str):
     with LOCK:
@@ -173,10 +246,19 @@ def registry():
             "encoders": ["gru", "mlp", "lstm"], "decoders": ["mlp", "linear"]}
 
 
+def all_jobs():
+    with LOCK:
+        return {"jobs": [load(p.stem) for p in sorted([*ROOT.glob("mwm-[od]-job-*.json"), *ROOT.glob("benchmark-job-*.json")], reverse=True)]}
+
+
 @router.get("")
 def jobs():
-    with LOCK:
-        return {"jobs": [load(p.stem) for p in sorted(ROOT.glob("mwm-[od]-job-*.json"), reverse=True)]}
+    return {"jobs": [j for j in all_jobs()["jobs"] if j.get("kind") != "benchmark"]}
+
+
+@router.get("/benchmark/jobs")
+def benchmark_jobs():
+    return {"jobs": [j for j in all_jobs()["jobs"] if j.get("kind") == "benchmark"]}
 
 
 @router.post("")
@@ -199,8 +281,10 @@ def start(job_id: str):
         job = load(job_id)
         if job["status"] != "created":
             raise HTTPException(409, "Only new jobs can start")
-        if any(j["status"] in ("running", "stopping", "unknown") for j in jobs()["jobs"]):
+        if any(j["status"] in ("running", "stopping", "unknown") for j in all_jobs()["jobs"]):
             raise HTTPException(409, "Another job is active or requires manual recovery")
+        if job.get("kind") == "benchmark":
+            return start_benchmark(job)
         c = JobConfig(**job["config"])
         data = source(c.data)
         out = ARTIFACTS_DIR / job_id
@@ -269,6 +353,8 @@ def delete(job_id: str):
         job = load(job_id)
         if job["status"] in ("running", "stopping", "unknown"):
             raise HTTPException(409, "Stop or recover the job before deleting")
+        if job.get("kind") == "benchmark":
+            raise HTTPException(409, "Benchmark records are retained")
         if any(j["config"].get("stage", "dynamics") == "dynamics" and j["config"].get("observation") == job_id for j in jobs()["jobs"]):
             raise HTTPException(409, "Observation is referenced by a dynamics job")
         PROCESSES.pop(job_id, None)

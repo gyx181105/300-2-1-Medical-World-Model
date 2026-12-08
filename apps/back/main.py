@@ -61,11 +61,13 @@ def create_app() -> FastAPI:
         svc = get_service()
         dataset = svc.dataset_info()
         return {
-            "status": "ok",
+            "status": "degraded" if getattr(svc, "degraded", False) else "ok",
             "research_only": True,
             "data_source": svc.data_source,
             "model_version": svc.model_version,
             "checkpoint": str(svc.checkpoint),
+            "degraded": bool(getattr(svc, "degraded", False)),
+            "degraded_reason": getattr(svc, "degraded_reason", None),
             "dataset": {
                 "available": dataset.get("available"),
                 "data_source": dataset.get("data_source"),

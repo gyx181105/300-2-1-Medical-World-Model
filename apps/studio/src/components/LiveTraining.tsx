@@ -1,75 +1,793 @@
-import { useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { useQuery } from "@tanstack/react-query"
-import { LineChart, Line, XAxis, YAxis, Tooltip, Legend, ResponsiveContainer, CartesianGrid, ReferenceLine } from "recharts"
+import {
+  CartesianGrid,
+  Legend,
+  Line,
+  LineChart,
+  ReferenceLine,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from "recharts"
 
-type Run = {id:string; stage:string; architecture:string; out:string; data:string; epochs:number; status:string; started_at:number; error?:string}
-type Epoch = {epoch:number; best?:boolean; [key:string]:number|boolean|undefined}
-type Metrics = {history: Epoch[]; report: Record<string, unknown> | null; config?: Record<string, unknown> | null}
-const base="/api/v1/algorithm-jobs/live/training"
-async function get<T>(url:string):Promise<T>{
-  const r=await fetch(url,{cache:"no-store"})
-  if(!r.ok)throw new Error(await r.text())
-  return r.json()
+type Run = {
+  id: string
+  stage: string
+  architecture: string
+  out: string
+  data: string
+  epochs: number
+  status: string
+  started_at: number
+  pid?: number
+  error?: string
 }
-const fmt=(v:unknown)=>typeof v==="number"&&Number.isFinite(v)?v.toPrecision(5):"—"
-export default function LiveTraining(){
-  const [selected,setSelected]=useState("")
-  const runs=useQuery({queryKey:["cli-live"],queryFn:()=>get<{runs:Run[]}>(base),refetchInterval:2000})
-  const all=runs.data?.runs??[]
-  const active=all.find(r=>r.id===selected)??all.find(r=>r.status==="running")??all[0]
-  const metrics=useQuery({queryKey:["cli-live-metrics",active?.id],queryFn:()=>get<Metrics>(base+"/"+active?.id),enabled:!!active,refetchInterval:2000})
-  const history=metrics.data?.history??[]
-  const last=history[history.length-1]
-  const config=metrics.data?.config
-  const numeric=(v:unknown)=>typeof v==="number"&&Number.isFinite(v)?v:undefined
-  const cw=numeric(config?.clinical_weight)
-  const tw=numeric(config?.time_weight)
-  const patience=numeric(config?.patience)
-  const best=history.reduce<Epoch|undefined>((prev,h)=>numeric(h.val_loss)!==undefined&&(!prev||Number(h.val_loss)<Number(prev.val_loss))?h:prev,undefined)
-  const bestEpoch=numeric(metrics.data?.report?.best_epoch)??best?.epoch
-  const stale=last&&bestEpoch!==undefined?last.epoch-bestEpoch:undefined
-  const early=active?.status==="completed"&&last&&last.epoch<active.epochs&&patience!==undefined&&stale!==undefined&&stale>=patience
-  const dynamics=active?.stage==="dynamics"
-  const data=history.map(h=>({...h,gap:numeric(h.val_loss)!==undefined&&numeric(h.train_loss)!==undefined?Number(h.val_loss)-Number(h.train_loss):undefined,configured_lr:numeric(config?.lr)}))
-  const terms=[{name:"SUP · State",value:numeric(last?.train_supervised_loss),weight:1,color:"#60a5fa"},{name:"CLI · Clinical",value:numeric(last?.train_clinical_loss),weight:cw,color:"#a78bfa"},{name:"TMP · Temporal",value:numeric(last?.train_time_loss),weight:tw,color:"#f59e0b"}]
-  const contributions=terms.map(t=>t.weight===0?0:t.value!==undefined&&t.weight!==undefined?t.value*t.weight:undefined)
-  const total=contributions.every(v=>v!==undefined)?contributions.reduce<number>((sum,v)=>sum+(v??0),0):undefined
-  const plot=(title:string,description:string,series:{key:string;name:string;color:string;dash?:string}[],empty="No recorded metric")=>{
-    const available=series.filter(s=>data.some(h=>typeof (h as Record<string,unknown>)[s.key]==="number"))
-    return <div className="rounded-lg border border-border p-4 min-w-0">
-      <h3 className="text-sm font-semibold">{title}</h3><p className="text-xs muted mb-3">{description}</p>
-      {available.length?<ResponsiveContainer width="100%" height={230}><LineChart data={data} margin={{top:12,right:12,left:0,bottom:4}}><CartesianGrid strokeDasharray="3 3" opacity={0.12}/><XAxis dataKey="epoch" tick={{fontSize:10}}/><YAxis tick={{fontSize:10}} width={65} tickFormatter={v=>fmt(v)}/><Tooltip formatter={v=>fmt(v)} labelFormatter={v=>"Epoch "+v}/><Legend wrapperStyle={{fontSize:11}}/>{bestEpoch!==undefined&&<ReferenceLine x={bestEpoch} stroke="#94a3b8" strokeDasharray="4 4" label={{value:"Best "+bestEpoch,position:"insideTopRight",fontSize:10,fill:"#94a3b8"}}/>}{available.map(s=><Line key={s.key} dataKey={s.key} name={s.name} stroke={s.color} strokeDasharray={s.dash} strokeWidth={1.8} dot={false} isAnimationActive={false}/>)}</LineChart></ResponsiveContainer>:<div className="h-[230px] flex items-center justify-center text-sm muted">{empty}</div>}
-    </div>
+
+type Epoch = {
+  epoch: number
+  best?: boolean
+  [key: string]: number | boolean | undefined
+}
+
+type Metrics = {
+  history: Epoch[]
+  report: Record<string, unknown> | null
+  config?: Record<string, unknown> | null
+}
+
+type Series = { key: string; name: string; color: string; dash?: string; yAxisId?: "loss" | "score" }
+
+const BASE = "/api/v1/algorithm-jobs/live/training"
+
+const CONFIG_ORDER = [
+  "model",
+  "version",
+  "encoder_config",
+  "decoder_config",
+  "dynamics_config",
+  "algorithm",
+  "hidden_dim",
+  "latent_dim",
+  "input_dim",
+  "epochs",
+  "batch_size",
+  "lr",
+  "patience",
+  "mask_ratio",
+  "rollout_steps",
+  "clinical_weight",
+  "time_weight",
+  "seed",
+  "device",
+  "data",
+  "observation",
+  "treatment_alignment",
+  "parameters",
+  "feature_keys",
+  "research_only",
+  "training_dataset_sha256",
+  "training_splits_sha256",
+]
+
+async function getJson<T>(url: string): Promise<T> {
+  const response = await fetch(url, { cache: "no-store" })
+  if (!response.ok) throw new Error(await response.text())
+  return response.json()
+}
+
+function fmt(value: unknown, digits = 5): string {
+  if (typeof value === "number" && Number.isFinite(value)) return value.toPrecision(digits)
+  return "—"
+}
+
+function numeric(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) ? value : undefined
+}
+
+function pct(value: unknown, digits = 1): string {
+  if (typeof value !== "number" || !Number.isFinite(value)) return "—"
+  return `${(value * 100).toFixed(digits)}%`
+}
+
+function liftAgainstBaseline(pred?: number, baseline?: number): number | undefined {
+  if (pred === undefined || baseline === undefined || baseline <= 0) return undefined
+  return 1 - pred / baseline
+}
+
+function formatConfigValue(value: unknown): string {
+  if (value == null) return "—"
+  if (typeof value === "number" && Number.isFinite(value)) {
+    return Number.isInteger(value) ? String(value) : value.toPrecision(5)
   }
-  return <section className="panel p-5 space-y-4">
-    <div className="flex flex-wrap justify-between gap-3"><div><h2 className="font-semibold">Live Training · Terminal</h2><p className="text-xs muted">Read-only monitor · automatically follows the latest active CLI run · refresh every 2 seconds</p></div><select className="control" aria-label="Training run" value={selected} onChange={e=>setSelected(e.target.value)}><option value="">Auto-follow</option>{all.map(r=><option key={r.id} value={r.id}>{r.out.split("/").pop()} · {r.status} · {new Date(r.started_at*1000).toLocaleString()}</option>)}</select></div>
-    {runs.error||metrics.error?<p role="alert">{String(runs.error||metrics.error)}</p>:null}
-    {!active?<p className="text-sm muted">Start train_observation.py or train_dynamics.py in your terminal. Use a new output directory under artifacts.</p>:<>
-      <div className="flex flex-wrap gap-3 items-center"><strong>{active.out.split("/").pop()}</strong><span className="text-xs muted">{active.stage} · {active.architecture} · {active.status}</span></div>
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-3">{[["Epoch",String(last?.epoch??0)+"/"+active.epochs],["Train loss",fmt(last?.train_loss)],["Validation loss",fmt(last?.val_loss)],["Best validation",fmt(best?.val_loss)]].map(([k,v])=><div key={k} className="rounded-lg border border-border p-3"><div className="text-xs muted">{k}</div><div className="text-xl font-semibold tabular-nums">{v}</div></div>)}</div>
-      <progress className="w-full h-2" value={last?.epoch??0} max={active.epochs} aria-label="Training epoch progress"/>
-      <div className="flex flex-wrap gap-x-5 gap-y-2 text-xs muted">
-        <span>Best epoch: {bestEpoch??"—"}</span><span>Patience: {stale??"—"}/{patience??"—"}</span><span>Initial LR: {fmt(config?.lr)}</span><span>{early?"Early stopped · best checkpoint restored":active.status==="completed"?"Completed":active.status}</span>
+  if (typeof value === "boolean") return value ? "true" : "false"
+  if (Array.isArray(value)) return value.join(", ")
+  if (typeof value === "object") {
+    const record = value as Record<string, unknown>
+    if ("type" in record) {
+      const rest = Object.entries(record)
+        .filter(([key]) => key !== "type")
+        .map(([key, item]) => `${key}=${item}`)
+      return rest.length ? `${String(record.type)} · ${rest.join(" · ")}` : String(record.type)
+    }
+    return JSON.stringify(value)
+  }
+  return String(value)
+}
+
+function orderedConfigEntries(config: Record<string, unknown> | null | undefined) {
+  if (!config) return []
+  const seen = new Set<string>()
+  const ordered: Array<[string, unknown]> = []
+  for (const key of CONFIG_ORDER) {
+    if (key in config) {
+      ordered.push([key, config[key]])
+      seen.add(key)
+    }
+  }
+  for (const key of Object.keys(config).sort()) {
+    if (!seen.has(key)) ordered.push([key, config[key]])
+  }
+  return ordered
+}
+
+function basename(path: string) {
+  return path.split("/").filter(Boolean).pop() ?? path
+}
+
+function formatStarted(ts: number) {
+  try {
+    return new Date(ts * 1000).toLocaleString()
+  } catch {
+    return "—"
+  }
+}
+
+function Stat({
+  label,
+  value,
+  hint,
+  emphasize = false,
+}: {
+  label: string
+  value: string
+  hint?: string
+  emphasize?: boolean
+}) {
+  return (
+    <div
+      className={
+        "rounded-lg border p-3 " +
+        (emphasize ? "border-emerald-500/40 bg-emerald-500/5" : "border-border")
+      }
+    >
+      <div className="text-xs muted">{label}</div>
+      <div className={"mt-1 font-semibold tabular-nums " + (emphasize ? "text-2xl" : "text-xl")}>
+        {value}
       </div>
-      {history.length?<>
-        <div className="border-t border-border pt-4"><h2 className="font-semibold">Loss Analysis</h2><p className="text-xs muted">Raw losses and weighted contributions · dashed vertical line marks best validation epoch</p></div>
-        {dynamics&&<div className="rounded-lg border border-border p-4 space-y-3">
-          <div className="flex justify-between"><h3 className="text-sm font-semibold">Training loss composition</h3><span className="text-xs muted">Epoch {last?.epoch}</span></div>
-          <div className="flex h-3 overflow-hidden rounded bg-muted">{total!==undefined&&total>0&&terms.map((t,i)=><div key={t.name} style={{width:((contributions[i]??0)/total*100)+"%",background:t.color}}/>)}</div>
-          <div className="grid grid-cols-3 gap-3">{terms.map((t,i)=><div key={t.name} className="min-w-0"><div className="text-xs" style={{color:t.color}}>{t.name}</div><div className="font-semibold tabular-nums">{t.weight===0?"Disabled":fmt(contributions[i])}</div><div className="text-xs muted">Raw {t.weight===0?"—":fmt(t.value)} × {fmt(t.weight)}</div></div>)}</div>
-          <p className="text-xs muted">Weighted sum: {fmt(total)} · Recorded total: {fmt(last?.train_loss)}. Contributions are loss values, not gradient shares.</p>
-        </div>}
-        <div className="grid grid-cols-1 xl:grid-cols-2 gap-3">
-          {plot("01 · Convergence","Training and validation objectives",[{key:"train_loss",name:"Train",color:"#60a5fa"},{key:"val_loss",name:"Validation",color:"#f87171"},...(!dynamics?[{key:"val_baseline_mse",name:"Baseline",color:"#94a3b8",dash:"5 4"}]:[])])}
-          {dynamics&&plot("02 · Latent prediction","Validation latent rollout vs persistence baseline",[{key:"val_latent_loss",name:"Latent validation",color:"#2dd4bf"},{key:"val_baseline_mse",name:"Persistence",color:"#94a3b8",dash:"5 4"}])}
-          {dynamics&&plot("03 · Clinical prediction","Raw clinical losses; validation remains measured when training weight is zero",[{key:"val_clinical_loss",name:"Validation clinical",color:"#a78bfa"},...(cw!==undefined&&cw>0?[{key:"train_clinical_loss",name:"Training clinical",color:"#60a5fa"}]:[])])}
-          {dynamics&&plot("04 · Temporal consistency","Training regularization only; independent benchmark measures temporal consistency",tw!==undefined&&tw>0?[{key:"train_time_loss",name:"Temporal train",color:"#f59e0b"}]:[],tw===0?"Not enabled (weight = 0)":"Temporal weight unavailable")}
-          {plot("05 · Objective gap","Validation minus training; aggregation may differ, not proof of overfitting",[{key:"gap",name:"Val − Train",color:"#fb7185"}])}
-          {plot("06 · Learning rate","Configured initial LR, not measured per-epoch optimizer LR",[{key:"configured_lr",name:"Initial LR (config)",color:"#94a3b8",dash:"5 4"}])}
+      {hint ? <div className="mt-1 text-[11px] muted">{hint}</div> : null}
+    </div>
+  )
+}
+
+function MetaRow({ label, value, mono = true }: { label: string; value: string; mono?: boolean }) {
+  return (
+    <div className="flex flex-wrap justify-between gap-2 text-sm">
+      <dt className="shrink-0 muted">{label}</dt>
+      <dd
+        className={"max-w-[72%] truncate text-right " + (mono ? "font-mono text-xs" : "")}
+        title={value}
+      >
+        {value}
+      </dd>
+    </div>
+  )
+}
+
+export default function LiveTraining() {
+  const [selected, setSelected] = useState("")
+  const [metaTab, setMetaTab] = useState<"config" | "log">("config")
+  const [followLog, setFollowLog] = useState(true)
+  const logRef = useRef<HTMLPreElement | null>(null)
+  const runs = useQuery({
+    queryKey: ["cli-live"],
+    queryFn: () => getJson<{ runs: Run[] }>(BASE),
+    refetchInterval: 2000,
+  })
+  const all = runs.data?.runs ?? []
+  const active =
+    all.find((run) => run.id === selected) ??
+    all.find((run) => run.status === "running") ??
+    all[0]
+  const metrics = useQuery({
+    queryKey: ["cli-live-metrics", active?.id],
+    queryFn: () => getJson<Metrics>(`${BASE}/${active?.id}`),
+    enabled: !!active,
+    refetchInterval: 2000,
+  })
+  const log = useQuery({
+    queryKey: ["cli-live-log", active?.id],
+    queryFn: () =>
+      getJson<{ log: string; source: string | null; empty: boolean }>(
+        `${BASE}/${active?.id}/log`,
+      ),
+    enabled: !!active,
+    refetchInterval: 2000,
+  })
+
+  useEffect(() => {
+    if (metaTab !== "log" || !followLog) return
+    const el = logRef.current
+    if (!el) return
+    el.scrollTop = el.scrollHeight
+  }, [log.data?.log, followLog, metaTab])
+
+  const history = metrics.data?.history ?? []
+  const last = history[history.length - 1]
+  const config = metrics.data?.config ?? null
+  const configEntries = orderedConfigEntries(config)
+  const cw = numeric(config?.clinical_weight)
+  const tw = numeric(config?.time_weight)
+  const patienceValue = numeric(config?.patience)
+  const best = history.reduce<Epoch | undefined>((prev, point) => {
+    const value = numeric(point.val_loss)
+    if (value === undefined) return prev
+    if (!prev || value < Number(prev.val_loss)) return point
+    return prev
+  }, undefined)
+  const bestEpoch = numeric(metrics.data?.report?.best_epoch) ?? best?.epoch
+  const stale = last && bestEpoch !== undefined ? last.epoch - bestEpoch : undefined
+  const early =
+    active?.status === "completed" &&
+    last &&
+    last.epoch < active.epochs &&
+    patienceValue !== undefined &&
+    stale !== undefined &&
+    stale >= patienceValue
+  const dynamics = active?.stage === "dynamics"
+  const progressEpoch = last?.epoch ?? 0
+  const progressMax = active?.epochs ?? numeric(config?.epochs) ?? 1
+  const statusLabel = early
+    ? "Early stopped · best checkpoint restored"
+    : active?.status === "completed"
+      ? "Completed"
+      : (active?.status ?? "—")
+
+  const data = history.map((point) => {
+    const train = numeric(point.train_loss)
+    const val = numeric(point.val_loss)
+    const baseline = numeric(point.val_baseline_mse)
+    const latent = numeric(point.val_latent_loss)
+    const single = numeric(point.val_single_step_mse)
+    const predForLift = dynamics ? latent ?? val : val
+    return {
+      ...point,
+      gap: val !== undefined && train !== undefined ? val - train : undefined,
+      configured_lr: numeric(config?.lr),
+      beat_baseline: liftAgainstBaseline(predForLift, baseline),
+      beat_single_step: liftAgainstBaseline(single, baseline),
+    }
+  })
+
+  const lastLift = numeric(data[data.length - 1]?.beat_baseline)
+  const bestLift = data.reduce<number | undefined>((prev, point) => {
+    const value = numeric(point.beat_baseline)
+    if (value === undefined) return prev
+    if (prev === undefined || value > prev) return value
+    return prev
+  }, undefined)
+  const hasLift = data.some((point) => typeof point.beat_baseline === "number")
+  const hasLatent = data.some((point) => typeof point.val_latent_loss === "number")
+  const hasClinical = data.some((point) => typeof point.val_clinical_loss === "number")
+  const hasSingle = data.some((point) => typeof point.val_single_step_mse === "number")
+
+  const terms = [
+    {
+      name: "SUP · State",
+      value: numeric(last?.train_supervised_loss),
+      weight: 1 as number | undefined,
+      color: "#60a5fa",
+    },
+    {
+      name: "CLI · Clinical",
+      value: numeric(last?.train_clinical_loss),
+      weight: cw,
+      color: "#a78bfa",
+    },
+    {
+      name: "TMP · Temporal",
+      value: numeric(last?.train_time_loss),
+      weight: tw,
+      color: "#f59e0b",
+    },
+  ]
+  const contributions = terms.map((term) =>
+    term.weight === 0
+      ? 0
+      : term.value !== undefined && term.weight !== undefined
+        ? term.value * term.weight
+        : undefined,
+  )
+  const total = contributions.every((value) => value !== undefined)
+    ? contributions.reduce<number>((sum, value) => sum + (value ?? 0), 0)
+    : undefined
+
+  const plot = (
+    title: string,
+    description: string,
+    series: Series[],
+    options?: { height?: number; empty?: string; showScoreAxis?: boolean },
+  ) => {
+    const available = series.filter((item) =>
+      data.some((point) => typeof (point as Record<string, unknown>)[item.key] === "number"),
+    )
+    const height = options?.height ?? 240
+    const showScore = Boolean(options?.showScoreAxis)
+    return (
+      <div className="min-w-0 rounded-lg border border-border p-4">
+        <div className="mb-2 flex flex-wrap items-baseline justify-between gap-2">
+          <div>
+            <h3 className="text-sm font-semibold">{title}</h3>
+            <p className="text-xs muted">{description}</p>
+          </div>
+          {bestEpoch !== undefined ? (
+            <span className="text-[11px] muted">best epoch {bestEpoch}</span>
+          ) : null}
         </div>
-      </>:<p className="text-xs muted">Waiting for the first completed epoch.</p>}
-      {active.error&&<p role="alert">{active.error}</p>}
-      {metrics.data?.report&&<details open><summary className="text-sm font-semibold">Final evaluation report</summary><pre className="max-h-96 overflow-auto text-xs whitespace-pre-wrap">{JSON.stringify(metrics.data.report,null,2)}</pre></details>}
-    </>}
-  </section>
+        {available.length ? (
+          <ResponsiveContainer width="100%" height={height}>
+            <LineChart data={data} margin={{ top: 12, right: showScore ? 16 : 12, left: 0, bottom: 4 }}>
+              <CartesianGrid strokeDasharray="3 3" opacity={0.12} />
+              <XAxis dataKey="epoch" tick={{ fontSize: 10 }} />
+              <YAxis
+                yAxisId="loss"
+                tick={{ fontSize: 10 }}
+                width={62}
+                tickFormatter={(value) => fmt(value)}
+              />
+              {showScore ? (
+                <YAxis
+                  yAxisId="score"
+                  orientation="right"
+                  domain={["auto", "auto"]}
+                  tick={{ fontSize: 10 }}
+                  width={48}
+                  tickFormatter={(value) => pct(value, 0)}
+                />
+              ) : null}
+              <Tooltip
+                formatter={(value, name) =>
+                  String(name).toLowerCase().includes("beat") ||
+                  String(name).toLowerCase().includes("lift")
+                    ? pct(value)
+                    : fmt(value)
+                }
+                labelFormatter={(value) => `Epoch ${value}`}
+              />
+              <Legend wrapperStyle={{ fontSize: 11 }} />
+              {bestEpoch !== undefined && (
+                <ReferenceLine
+                  x={bestEpoch}
+                  stroke="#94a3b8"
+                  strokeDasharray="4 4"
+                  label={{
+                    value: `Best ${bestEpoch}`,
+                    position: "insideTopRight",
+                    fontSize: 10,
+                    fill: "#94a3b8",
+                  }}
+                />
+              )}
+              {available.map((item) => (
+                <Line
+                  key={item.key}
+                  yAxisId={item.yAxisId ?? "loss"}
+                  dataKey={item.key}
+                  name={item.name}
+                  stroke={item.color}
+                  strokeDasharray={item.dash}
+                  strokeWidth={item.yAxisId === "score" ? 2.2 : 1.9}
+                  dot={false}
+                  isAnimationActive={false}
+                  connectNulls
+                />
+              ))}
+            </LineChart>
+          </ResponsiveContainer>
+        ) : (
+          <div
+            className="flex items-center justify-center text-sm muted"
+            style={{ height }}
+          >
+            {options?.empty ?? "No recorded metric"}
+          </div>
+        )}
+      </div>
+    )
+  }
+
+  return (
+    <section className="panel space-y-4 p-5">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h2 className="font-semibold">Live Training · Results</h2>
+          <p className="text-xs muted">
+            Loss / baseline lift first · config folded below · refresh every 2s
+          </p>
+        </div>
+        <select
+          className="control"
+          aria-label="Training run"
+          value={selected}
+          onChange={(event) => setSelected(event.target.value)}
+        >
+          <option value="">Auto-follow</option>
+          {all.map((run) => (
+            <option key={run.id} value={run.id}>
+              {basename(run.out)} · {run.status} · {formatStarted(run.started_at)}
+            </option>
+          ))}
+        </select>
+      </div>
+
+      {runs.error || metrics.error ? (
+        <p role="alert">{String(runs.error || metrics.error)}</p>
+      ) : null}
+
+      {!active ? (
+        <p className="text-sm muted">
+          Start train_observation.py or train_dynamics.py in your terminal. Use a new output
+          directory under artifacts.
+        </p>
+      ) : (
+        <>
+          <div className="flex flex-wrap items-center gap-3">
+            <strong>{basename(active.out)}</strong>
+            <span className="rounded bg-muted px-2 py-0.5 text-xs">
+              {active.stage} · {active.architecture} · {statusLabel}
+            </span>
+            <span className="text-xs muted">
+              {formatConfigValue(config?.batch_size)} batch · lr {fmt(config?.lr)} ·{" "}
+              {String(config?.device ?? "—")}
+            </span>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
+            <Stat
+              label="Epoch"
+              value={`${progressEpoch}/${progressMax}`}
+              hint={
+                patienceValue !== undefined
+                  ? `patience ${stale ?? "—"}/${patienceValue}`
+                  : undefined
+              }
+            />
+            <Stat label="Train loss" value={fmt(last?.train_loss)} emphasize />
+            <Stat
+              label="Val loss"
+              value={fmt(last?.val_loss)}
+              hint={bestEpoch !== undefined ? `best ${fmt(best?.val_loss)} @ ${bestEpoch}` : undefined}
+              emphasize
+            />
+            <Stat
+              label={dynamics ? "Latent vs baseline" : "Val vs baseline"}
+              value={pct(lastLift)}
+              hint={
+                bestLift !== undefined
+                  ? `best lift ${pct(bestLift)} · 1 − pred/baseline`
+                  : "needs val_baseline_mse"
+              }
+              emphasize
+            />
+            {dynamics ? (
+              <Stat
+                label="Latent val"
+                value={fmt(last?.val_latent_loss)}
+                hint={`persist ${fmt(last?.val_baseline_mse)}`}
+              />
+            ) : (
+              <Stat
+                label="Baseline MSE"
+                value={fmt(last?.val_baseline_mse)}
+                hint="observation reconstruction baseline"
+              />
+            )}
+            {dynamics ? (
+              <Stat
+                label="Single-step MSE"
+                value={fmt(last?.val_single_step_mse)}
+                hint={pct(numeric(data[data.length - 1]?.beat_single_step)) + " vs baseline"}
+              />
+            ) : (
+              <Stat
+                label="Best validation"
+                value={fmt(best?.val_loss)}
+                hint={bestEpoch !== undefined ? `epoch ${bestEpoch}` : undefined}
+              />
+            )}
+          </div>
+
+          <progress
+            className="h-2 w-full"
+            value={progressEpoch}
+            max={progressMax}
+            aria-label="Training epoch progress"
+          />
+
+          {!history.length ? (
+            <p className="text-sm muted">Waiting for the first completed epoch.</p>
+          ) : (
+            <>
+              <section aria-label="Primary training curves">
+                {plot(
+                  "Train / Val Loss & Baseline Lift",
+                  dynamics
+                    ? "Left: losses · Right: 1 − latent/persistence（不是分类准确率，是相对 baseline 的误差下降）"
+                    : "Left: losses · Right: 1 − val_loss/baseline（重建相对 baseline 的提升）",
+                  [
+                    { key: "train_loss", name: "Train loss", color: "#60a5fa" },
+                    { key: "val_loss", name: "Val loss", color: "#f87171" },
+                    {
+                      key: "val_baseline_mse",
+                      name: dynamics ? "Persistence baseline" : "Baseline",
+                      color: "#94a3b8",
+                      dash: "5 4",
+                    },
+                    ...(hasLift
+                      ? [
+                          {
+                            key: "beat_baseline",
+                            name: "Beat baseline",
+                            color: "#34d399",
+                            yAxisId: "score" as const,
+                          },
+                        ]
+                      : []),
+                  ],
+                  { height: 340, showScoreAxis: hasLift },
+                )}
+              </section>
+
+              {dynamics && (
+                <div className="space-y-3 rounded-lg border border-border p-4">
+                  <div className="flex justify-between gap-2">
+                    <div>
+                      <h3 className="text-sm font-semibold">Training loss composition</h3>
+                      <p className="text-xs muted">Weighted train terms at epoch {last?.epoch}</p>
+                    </div>
+                    <span className="text-xs muted">sum {fmt(total)}</span>
+                  </div>
+                  <div className="flex h-3 overflow-hidden rounded bg-muted">
+                    {total !== undefined &&
+                      total > 0 &&
+                      terms.map((term, index) => (
+                        <div
+                          key={term.name}
+                          style={{
+                            width: `${((contributions[index] ?? 0) / total) * 100}%`,
+                            background: term.color,
+                          }}
+                        />
+                      ))}
+                  </div>
+                  <div className="grid grid-cols-3 gap-3">
+                    {terms.map((term, index) => (
+                      <div key={term.name} className="min-w-0">
+                        <div className="text-xs" style={{ color: term.color }}>
+                          {term.name}
+                        </div>
+                        <div className="font-semibold tabular-nums">
+                          {term.weight === 0 ? "Disabled" : fmt(contributions[index])}
+                        </div>
+                        <div className="text-xs muted">
+                          Raw {term.weight === 0 ? "—" : fmt(term.value)} × {fmt(term.weight)}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 gap-3 xl:grid-cols-2">
+                {dynamics &&
+                  hasLatent &&
+                  plot(
+                    "Latent prediction vs persistence",
+                    "Validation latent rollout MSE against persistence baseline",
+                    [
+                      { key: "val_latent_loss", name: "Latent val", color: "#2dd4bf" },
+                      {
+                        key: "val_baseline_mse",
+                        name: "Persistence",
+                        color: "#94a3b8",
+                        dash: "5 4",
+                      },
+                    ],
+                    { height: 260 },
+                  )}
+                {dynamics &&
+                  hasSingle &&
+                  plot(
+                    "Single-step prediction",
+                    "One-step MSE on validation · lower is better",
+                    [
+                      { key: "val_single_step_mse", name: "Single-step", color: "#38bdf8" },
+                      {
+                        key: "val_baseline_mse",
+                        name: "Persistence",
+                        color: "#94a3b8",
+                        dash: "5 4",
+                      },
+                    ],
+                    { height: 260 },
+                  )}
+                {dynamics &&
+                  hasClinical &&
+                  plot(
+                    "Clinical reconstruction",
+                    "Clinical losses remain measured even when training weight is zero",
+                    [
+                      { key: "val_clinical_loss", name: "Val clinical", color: "#a78bfa" },
+                      ...(cw !== undefined && cw > 0
+                        ? [
+                            {
+                              key: "train_clinical_loss",
+                              name: "Train clinical",
+                              color: "#60a5fa",
+                            },
+                          ]
+                        : []),
+                    ],
+                    { height: 260 },
+                  )}
+                {plot(
+                  "Objective gap",
+                  "Val − Train · not proof of overfitting by itself",
+                  [{ key: "gap", name: "Val − Train", color: "#fb7185" }],
+                  { height: 260 },
+                )}
+              </div>
+            </>
+          )}
+
+          {active.error ? <p role="alert">{active.error}</p> : null}
+
+          <section className="overflow-hidden rounded-lg border border-border" aria-label="Config and log">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-2">
+              <div role="tablist" aria-label="Meta panels" className="flex min-w-0 flex-wrap">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={metaTab === "config"}
+                  className={
+                    "border-b-2 px-3 py-3 text-sm transition-colors " +
+                    (metaTab === "config"
+                      ? "border-foreground font-semibold"
+                      : "border-transparent muted hover:text-foreground")
+                  }
+                  onClick={() => setMetaTab("config")}
+                >
+                  训练配置与产物
+                  <span className="ml-2 text-xs font-normal muted">
+                    {configEntries.length} config fields
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={metaTab === "log"}
+                  className={
+                    "border-b-2 px-3 py-3 text-sm transition-colors " +
+                    (metaTab === "log"
+                      ? "border-foreground font-semibold"
+                      : "border-transparent muted hover:text-foreground")
+                  }
+                  onClick={() => setMetaTab("log")}
+                >
+                  训练日志
+                  <span className="ml-2 text-xs font-normal muted">
+                    {log.data?.source ? "live" : "history"}
+                  </span>
+                </button>
+              </div>
+              {metaTab === "log" ? (
+                <label className="mr-2 flex items-center gap-2 text-xs muted">
+                  <input
+                    type="checkbox"
+                    checked={followLog}
+                    onChange={(event) => setFollowLog(event.target.checked)}
+                  />
+                  Auto-scroll
+                </label>
+              ) : null}
+            </div>
+
+            {metaTab === "config" ? (
+              <div className="grid gap-4 p-4 lg:grid-cols-2">
+                <section aria-label="训练配置">
+                  <h3 className="mb-3 text-sm font-semibold">训练配置</h3>
+                  {configEntries.length ? (
+                    <dl className="grid gap-x-4 gap-y-2 sm:grid-cols-2">
+                      {configEntries.map(([key, value]) => (
+                        <div key={key} className="min-w-0">
+                          <dt className="text-[11px] muted">{key}</dt>
+                          <dd className="truncate text-sm" title={formatConfigValue(value)}>
+                            {formatConfigValue(value)}
+                          </dd>
+                        </div>
+                      ))}
+                    </dl>
+                  ) : (
+                    <p className="text-sm muted">Waiting for config.json.</p>
+                  )}
+                </section>
+                <section aria-label="数据与产物">
+                  <h3 className="mb-3 text-sm font-semibold">数据与产物</h3>
+                  <dl className="space-y-2">
+                    <MetaRow label="status" value={statusLabel} mono={false} />
+                    <MetaRow label="stage / arch" value={`${active.stage} / ${active.architecture}`} />
+                    <MetaRow label="dataset" value={String(config?.data ?? active.data ?? "—")} />
+                    <MetaRow label="output" value={active.out} />
+                    <MetaRow label="run id" value={active.id} />
+                    <MetaRow label="started" value={formatStarted(active.started_at)} mono={false} />
+                    <MetaRow
+                      label="batch / mask"
+                      value={`${formatConfigValue(config?.batch_size)} / ${formatConfigValue(config?.mask_ratio)}`}
+                    />
+                    <MetaRow
+                      label="dims"
+                      value={`h=${formatConfigValue(config?.hidden_dim)} · z=${formatConfigValue(config?.latent_dim)} · in=${formatConfigValue(config?.input_dim)}`}
+                    />
+                    <MetaRow
+                      label="params"
+                      value={
+                        typeof config?.parameters === "number"
+                          ? Number(config.parameters).toLocaleString()
+                          : "—"
+                      }
+                    />
+                  </dl>
+                </section>
+              </div>
+            ) : (
+              <div>
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-2 text-[11px] muted">
+                  <span>
+                    {log.data?.source
+                      ? `source · ${log.data.source}`
+                      : "stdout tee + history fallback · refresh 2s"}
+                  </span>
+                </div>
+                {log.error ? (
+                  <p role="alert" className="px-4 py-2 text-sm">
+                    {String(log.error)}
+                  </p>
+                ) : null}
+                <pre
+                  ref={logRef}
+                  className="max-h-[22rem] min-h-[12rem] overflow-auto whitespace-pre-wrap break-all bg-black/20 p-4 font-mono text-[11px] leading-relaxed"
+                >
+                  {log.isPending
+                    ? "Loading log…"
+                    : log.data?.log?.trim()
+                      ? log.data.log
+                      : "No log yet. New CLI runs tee stdout to train.log; older runs synthesize lines from history.json."}
+                </pre>
+              </div>
+            )}
+          </section>
+
+          {metrics.data?.report ? (
+            <details>
+              <summary className="text-sm font-semibold">Final evaluation report</summary>
+              <pre className="mt-2 max-h-96 overflow-auto whitespace-pre-wrap text-xs">
+                {JSON.stringify(metrics.data.report, null, 2)}
+              </pre>
+            </details>
+          ) : null}
+        </>
+      )}
+    </section>
+  )
 }

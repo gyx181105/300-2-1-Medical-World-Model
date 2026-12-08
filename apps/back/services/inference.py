@@ -67,11 +67,36 @@ class InferenceService:
         if not self.data_dir.exists():
             raise FileNotFoundError(f"找不到数据目录：{self.data_dir}")
 
-        self.model, self.normalizer, self.ckpt = load_model(
-            self.checkpoint, device=self.device
+        # Observation / Dynamics Studio checkpoints use model_state; the front
+        # HCCWorldModel loader expects "model". Allow degraded startup so
+        # Training monitor / provenance pages can still read train_meta.
+        self.degraded = False
+        self.degraded_reason: Optional[str] = None
+        try:
+            self.model, self.normalizer, self.ckpt = load_model(
+                self.checkpoint, device=self.device
+            )
+            self.config = dict(self.ckpt.get("config", {}))
+        except Exception as exc:  # noqa: BLE001 — soft-fail for UI-only serve
+            self.degraded = True
+            self.degraded_reason = str(exc)
+            self.model = None
+            self.normalizer = None
+            self.ckpt = {}
+            config_path = self.checkpoint.parent / "config.json"
+            if config_path.is_file():
+                try:
+                    self.config = json.loads(config_path.read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    self.config = {}
+            else:
+                self.config = {}
+
+        self.model_version = str(
+            self.config.get("model_version")
+            or self.config.get("model")
+            or ("degraded" if self.degraded else "unknown")
         )
-        self.config = dict(self.ckpt.get("config", {}))
-        self.model_version = str(self.config.get("model_version", "unknown"))
 
         # 推理端加载完整队列：checkpoint 里的 max_patients 是训练子集上限，
         # 不能拿来截断演示患者（否则重训后精选病例会 404）。
@@ -79,10 +104,13 @@ class InferenceService:
         if cap is None:
             env_cap = int(os.environ.get("MWM_MAX_PATIENTS", "0") or 0)
             cap = env_cap if env_cap > 0 else None
+        # Large MSP cohorts: keep a browseable default when serving degraded.
+        if cap is None and self.degraded:
+            cap = int(os.environ.get("MWM_MAX_PATIENTS_DEGRADED", "200") or 200)
         self.dataset = TrajectoryDataset(
             self.data_dir,
             max_patients=cap,
-            max_visits=int(self.config.get("max_visits", 12)),
+            max_visits=int(self.config.get("max_visits", 24)),
         )
         self._id_to_idx = {
             self.dataset[i]["patient_id"]: i for i in range(len(self.dataset))
@@ -94,6 +122,19 @@ class InferenceService:
         self._max_patients = cap
         self._checkpoint_signature = self._checkpoint_signature_now()
         self._reload_lock = threading.RLock()
+        if self.degraded:
+            print(
+                json.dumps(
+                    {
+                        "warning": "inference_degraded",
+                        "checkpoint": str(self.checkpoint),
+                        "reason": self.degraded_reason,
+                        "message": "Model weights not loaded; training/live and dataset routes still available.",
+                    },
+                    ensure_ascii=False,
+                ),
+                flush=True,
+            )
 
     # ------------------------------------------------------------------
     def _checkpoint_signature_now(self) -> Optional[tuple]:

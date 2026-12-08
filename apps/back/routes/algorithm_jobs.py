@@ -332,26 +332,91 @@ def live_training():
     return {"runs": records}
 
 
-@router.get("/live/training/{run_id}")
-def live_training_metrics(run_id: str):
+def _live_training_row(run_id: str):
     from packages.training.live_monitor import ROOT as LIVE_ROOT
+
     if not re.fullmatch(r"[0-9a-f]{32}", run_id):
         raise HTTPException(404, "Run not found")
     try:
         row = json.loads((LIVE_ROOT / (run_id + ".json")).read_text())
     except (OSError, ValueError):
         raise HTTPException(404, "Run not found")
-    result = {"history": [], "report": None, "config": None}
     out = Path(row["out"]).resolve()
     # Only serve artifacts inside the project artifact directory.
     if not out.is_relative_to(ARTIFACTS_DIR.resolve()):
         raise HTTPException(400, "Live output must be inside artifacts")
+    return row, out
+
+
+@router.get("/live/training/{run_id}")
+def live_training_metrics(run_id: str):
+    row, out = _live_training_row(run_id)
+    result = {"history": [], "report": None, "config": None, "run": row}
     for key, name in (("history", "history.json"), ("report", "evaluation.json"), ("config", "config.json")):
         try:
             result[key] = json.loads((out / name).read_text())
         except (OSError, ValueError):
             pass
     return result
+
+
+@router.get("/live/training/{run_id}/log")
+def live_training_log(run_id: str):
+    """Tail stdout captured for a terminal-launched training run."""
+    from packages.training.live_monitor import (
+        ROOT as LIVE_ROOT,
+        read_log_tail,
+        synthesize_history_log,
+    )
+
+    row, out = _live_training_row(run_id)
+    candidates = []
+    for key in ("log", "train_log"):
+        raw = row.get(key)
+        if isinstance(raw, str) and raw.strip():
+            candidates.append(Path(raw))
+    candidates.extend(
+        [
+            LIVE_ROOT / (run_id + ".log"),
+            out / "train.log",
+        ]
+    )
+
+    source = None
+    tail = ""
+    seen = set()
+    for path in candidates:
+        resolved = path.resolve()
+        if resolved in seen:
+            continue
+        seen.add(resolved)
+        # Stay inside the project artifact tree.
+        if not (
+            resolved.is_relative_to(ARTIFACTS_DIR.resolve())
+            or resolved.is_relative_to(LIVE_ROOT.resolve())
+        ):
+            continue
+        if resolved.is_file():
+            tail = read_log_tail(resolved)
+            if tail.strip():
+                source = str(resolved)
+                break
+
+    if not tail.strip():
+        history = []
+        try:
+            history = json.loads((out / "history.json").read_text())
+        except (OSError, ValueError):
+            history = []
+        tail = synthesize_history_log(history if isinstance(history, list) else [], row.get("stage", ""))
+        source = "history.json" if tail else None
+
+    return {
+        "run": row,
+        "log": tail,
+        "source": source,
+        "empty": not bool(tail.strip()),
+    }
 
 
 @router.get("/{job_id}/metrics")

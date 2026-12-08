@@ -20,6 +20,7 @@ import random
 from pathlib import Path
 
 import torch
+from packages.training.benchmark_provenance import dataset_sha256, json_sha256
 
 from packages.data.schemas import (
     CLINICAL_FEATURE_KEYS,
@@ -240,12 +241,15 @@ def main():
     # 1. 数据集及标准化参数校验
     # ==================================================
 
+    training_data_hash = dataset_sha256(args.data)
     bundle = create_msp_loaders(
         args.data,
         batch_size=args.batch_size,
         seed=seed,
     )
 
+    if source_config.get('training_dataset_sha256') not in (None, training_data_hash):
+        raise RuntimeError('Observation training dataset differs')
     expected_splits = json.loads(
         (
             args.observation / "splits.json"
@@ -317,7 +321,11 @@ def main():
         if not parameter.requires_grad
     )
 
+    if dataset_sha256(args.data) != training_data_hash:
+        raise RuntimeError('Dataset changed during loading')
     config = {
+        'training_dataset_sha256': training_data_hash,
+        'training_splits_sha256': json_sha256(bundle['split_ids']),
         "model": "MWM-D",
         "version": "0.3.0" if args.dynamics == "neural_ode" else ("0.1.0" if args.dynamics == "mlp" else "0.2.0"),
         "algorithm": algorithm,
@@ -514,6 +522,8 @@ def main():
         max_horizon=5,
     )
 
+    if dataset_sha256(args.data) != training_data_hash:
+        raise RuntimeError('Dataset changed during training; evaluation not published')
     report = {
         "model": "MWM-D",
         "research_only": True,

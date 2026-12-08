@@ -86,6 +86,14 @@ class CachedLatentLoader:
             yield batch
 
 
+def synchronize_device(device):
+    device = torch.device(device)
+    if device.type == 'cuda':
+        torch.cuda.synchronize(device)
+    elif device.type == 'mps':
+        torch.mps.synchronize()
+
+
 def train_epoch(
     model,
     loader,
@@ -225,10 +233,10 @@ def main():
         help="在训练开始时说明流程；每轮仍只打印一行状态",
     )
     parser.add_argument(
-    "--latent-cache",
-    action="store_true",
-    help="预计算冻结 Encoder 的潜在状态",
-)
+        "--latent-cache",
+        action="store_true",
+        help="预计算冻结 Encoder 的潜在状态",
+    )
     args = parser.parse_args()
     started = time.perf_counter()
     print("[01 初始化] MWM-D：加载并冻结 Observation，仅优化 Dynamics", flush=True)
@@ -357,245 +365,6 @@ def main():
         dynamics_config=algorithm,
     ).to(device)
 
-    print('[04 优化器] AdamW；仅更新优化器所包含的参数', flush=True)
-    optimizer = torch.optim.AdamW(
-        model.dynamics.parameters(),
-        lr=args.lr,
-        weight_decay=1e-4,
-    )
-
-    parameters = sum(
-        parameter.numel()
-        for parameter in model.parameters()
-        if parameter.requires_grad
-    )
-
-    frozen_parameters = sum(
-        parameter.numel()
-        for parameter in model.parameters()
-        if not parameter.requires_grad
-    )
-
-    if dataset_sha256(args.data) != training_data_hash:
-        raise RuntimeError('Dataset changed during loading')
-    config = {
-        'training_dataset_sha256': training_data_hash,
-        'training_splits_sha256': json_sha256(bundle['split_ids']),
-        "model": "MWM-D",
-        "version": "0.3.0" if args.dynamics == "neural_ode" else ("0.1.0" if args.dynamics == "mlp" else "0.2.0"),
-        "algorithm": algorithm,
-        "time_weight": args.time_weight,
-        "clinical_weight": args.clinical_weight,
-        "selection_metric": "latent_rollout_plus_weighted_clinical_mse",
-        "research_only": True,
-        "data": str(args.data),
-        "observation_checkpoint": str(
-            checkpoint_path
-        ),
-        "observation_epoch": checkpoint["epoch"],
-        "observation_hidden_dim": model.observation.hidden_dim,
-        "encoder_config": model.observation.encoder_config,
-        "decoder_config": model.observation.decoder_config,
-        "encoder_frozen": True,
-        "treatment_alignment": "previous_visit",
-        "latent_dim": model.latent_dim,
-        "hidden_dim": 128,
-        "epochs": args.epochs,
-        "batch_size": args.batch_size,
-        "lr": args.lr,
-        "patience": args.patience,
-        "rollout_steps": args.rollout_steps,
-        "seed": seed,
-        "device": str(device),
-        "parameters": parameters,
-        "frozen_parameters": frozen_parameters,
-        "feature_keys": list(
-            CLINICAL_FEATURE_KEYS
-        ),
-        "latent_cache": args.latent_cache,
-        "latent_cache_summary": latent_cache_summary,
-    }
-
-    save_json(
-        args.out / "config.json",
-        config,
-    )
-
-    save_json(
-        args.out / "splits.json",
-        bundle["split_ids"],
-    )
-
-    print("=" * 65)
-    print("MWM-D DYNAMICS MODEL TRAINING")
-    print("=" * 65)
-
-    print("Algorithm:", algorithm)
-    print("Device:", device)
-    print("Trainable:", parameters)
-    print("Frozen:", frozen_parameters)
-    print("Rollout Steps:", args.rollout_steps)
-
-    # ==================================================
-    # 3. 训练与早停
-    # ==================================================
-
-    print("[05 训练循环] 前向 → 损失 → 反向 → 更新 → 验证 → 保存最优", flush=True)
-    print(
-        f"  splits={ {k: len(v) for k, v in bundle['datasets'].items()} } | "
-        f"batches/epoch={len(loaders['train'])}",
-        flush=True,
-    )
-    if args.explain:
-        print(
-            "  [explain] 每轮: 冻结 Encoder → Dynamics 多步推演 → 损失 → "
-            "更新 Dynamics → 验证集评估（不更新）→ 更优则保存 best.pt",
-            flush=True,
-        )
-        print(
-            f"  [explain] 损失项: supervised + clinical×{args.clinical_weight} + "
-            f"temporal×{args.time_weight}",
-            flush=True,
-        )
-    best_val = float("inf")
-
-    best_epoch = 0
-
-    stale = 0
-
-    history = []
-
-    for epoch in range(
-        1,
-        args.epochs + 1,
-    ):
-
-        epoch_started = time.perf_counter()
-        train_loss, supervised_loss, temporal_loss, clinical_loss = train_epoch(
-            model,
-            loaders["train"],
-            optimizer,
-            device,
-            args.time_weight,
-            args.clinical_weight,
-        )
-
-        val = evaluate_dynamics(
-            model,
-            loaders["val"],
-            device,
-            normalizer,
-            max_horizon=args.rollout_steps,
-        )
-
-        # 早停使用多步验证误差，
-        # 与单步预测指标分别记录。
-        val_loss = sum(
-            item["mse"]
-            * 0.5 ** (item["horizon"] - 1)
-            for item in val["rollout"]
-        )
-
-        val_latent_loss = val_loss
-        clinical_metrics = [m for m in val["per_feature"].values() if m["count"] > 0]
-        clinical_count = sum(m["count"] for m in clinical_metrics)
-        val_clinical_loss = (sum(m["normalized_rmse"] ** 2 * m["count"] for m in clinical_metrics) / clinical_count) if clinical_count else 0.0
-        if args.clinical_weight and not clinical_count:
-            raise RuntimeError("No observed clinical validation targets")
-        val_loss = val_latent_loss + args.clinical_weight * val_clinical_loss
-
-        val_baseline = sum(
-            item["baseline_mse"]
-            * 0.5 ** (item["horizon"] - 1)
-            for item in val["rollout"]
-        )
-
-        if not math.isfinite(val_loss):
-            raise RuntimeError("验证损失异常")
-
-        improved = val_loss < best_val
-
-        if improved:
-
-            best_val = val_loss
-
-            best_epoch = epoch
-
-            stale = 0
-
-            torch.save(
-                {
-                    "model_state": model.state_dict(),
-                    "normalizer": saved,
-                    "config": config,
-                    "epoch": epoch,
-                    "val_loss": val_loss,
-                },
-                args.out / "best.pt",
-            )
-
-        else:
-
-            stale += 1
-
-        history.append({
-            "epoch": epoch,
-            "train_loss": train_loss,
-            "train_supervised_loss": supervised_loss,
-            "train_time_loss": temporal_loss,
-            "train_clinical_loss": clinical_loss,
-            "val_loss": val_loss,
-            "val_latent_loss": val_latent_loss,
-            "val_clinical_loss": val_clinical_loss,
-            "val_baseline_mse": val_baseline,
-            "val_single_step_mse": val["mse"],
-            "best": improved,
-        })
-
-        atomic_json(
-            args.out / "history.json",
-            history,
-        )
-
-        elapsed = time.perf_counter() - epoch_started
-        print(
-            f"Epoch {epoch:03d}/{args.epochs} | "
-            f"train {train_loss:.6f} "
-            f"(sup {supervised_loss:.6f} cli {clinical_loss:.6f} tmp {temporal_loss:.6f}) | "
-            f"val {val_loss:.6f} "
-            f"(lat {val_latent_loss:.6f} cli {val_clinical_loss:.6f}) | "
-            f"base {val_baseline:.6f} | "
-            f"best {best_epoch} ({best_val:.6f}) | "
-            f"pat {stale}/{args.patience} | "
-            f"{elapsed:.2f}s"
-            + (" *" if improved else ""),
-            flush=True,
-        )
-        if stale >= args.patience:
-
-            print(
-                f"Early stopping at {epoch}"
-            )
-
-            break
-
-    # ==================================================
-    # 4. 独立测试集评估
-    # ==================================================
-
-    print("[06 最优模型] 恢复验证集最优 checkpoint", flush=True)
-    best = torch.load(
-        args.out / "best.pt",
-        map_location="cpu",
-        weights_only=True,
-    )
-
-    model.load_state_dict(
-        best["model_state"]
-    )
-
-    model.to(device)
-
     cache_report = {}
 
     if args.latent_cache:
@@ -684,6 +453,259 @@ def main():
             flush=True,
         )
 
+
+    print('[04 优化器] AdamW；仅更新优化器所包含的参数', flush=True)
+    optimizer = torch.optim.AdamW(
+        model.dynamics.parameters(),
+        lr=args.lr,
+        weight_decay=1e-4,
+    )
+
+    parameters = sum(
+        parameter.numel()
+        for parameter in model.parameters()
+        if parameter.requires_grad
+    )
+
+    frozen_parameters = sum(
+        parameter.numel()
+        for parameter in model.parameters()
+        if not parameter.requires_grad
+    )
+
+    if dataset_sha256(args.data) != training_data_hash:
+        raise RuntimeError('Dataset changed during loading')
+    config = {
+        'training_dataset_sha256': training_data_hash,
+        'training_splits_sha256': json_sha256(bundle['split_ids']),
+        "model": "MWM-D",
+        "version": "0.3.0" if args.dynamics == "neural_ode" else ("0.1.0" if args.dynamics == "mlp" else "0.2.0"),
+        "algorithm": algorithm,
+        "time_weight": args.time_weight,
+        "clinical_weight": args.clinical_weight,
+        "selection_metric": "latent_rollout_plus_weighted_clinical_mse",
+        "research_only": True,
+        "data": str(args.data),
+        "observation_checkpoint": str(
+            checkpoint_path
+        ),
+        "observation_epoch": checkpoint["epoch"],
+        "observation_hidden_dim": model.observation.hidden_dim,
+        "encoder_config": model.observation.encoder_config,
+        "decoder_config": model.observation.decoder_config,
+        "encoder_frozen": True,
+        "treatment_alignment": "previous_visit",
+        "latent_dim": model.latent_dim,
+        "hidden_dim": 128,
+        "epochs": args.epochs,
+        "batch_size": args.batch_size,
+        "lr": args.lr,
+        "patience": args.patience,
+        "rollout_steps": args.rollout_steps,
+        "seed": seed,
+        "device": str(device),
+        "parameters": parameters,
+        "frozen_parameters": frozen_parameters,
+        "feature_keys": list(
+            CLINICAL_FEATURE_KEYS
+        ),
+        "latent_cache": args.latent_cache,
+        "latent_cache_summary": cache_report,
+    }
+
+    save_json(
+        args.out / "config.json",
+        config,
+    )
+
+    save_json(
+        args.out / "splits.json",
+        bundle["split_ids"],
+    )
+
+    print("=" * 65)
+    print("MWM-D DYNAMICS MODEL TRAINING")
+    print("=" * 65)
+
+    print("Algorithm:", algorithm)
+    print("Device:", device)
+    print("Trainable:", parameters)
+    print("Frozen:", frozen_parameters)
+    print("Rollout Steps:", args.rollout_steps)
+
+    # ==================================================
+    # 3. 训练与早停
+    # ==================================================
+
+    print("[05 训练循环] 前向 → 损失 → 反向 → 更新 → 验证 → 保存最优", flush=True)
+    print(
+        f"  splits={ {k: len(v) for k, v in bundle['datasets'].items()} } | "
+        f"batches/epoch={len(loaders['train'])}",
+        flush=True,
+    )
+    if args.explain:
+        print(
+            "  [explain] 每轮: 冻结 Encoder → Dynamics 多步推演 → 损失 → "
+            "更新 Dynamics → 验证集评估（不更新）→ 更优则保存 best.pt",
+            flush=True,
+        )
+        print(
+            f"  [explain] 损失项: supervised + clinical×{args.clinical_weight} + "
+            f"temporal×{args.time_weight}",
+            flush=True,
+        )
+    best_val = float("inf")
+
+    best_epoch = 0
+
+    stale = 0
+
+    history = []
+
+    for epoch in range(
+        1,
+        args.epochs + 1,
+    ):
+
+        synchronize_device(device)
+        epoch_started = time.perf_counter()
+        if torch.device(device).type == 'cuda':
+            torch.cuda.reset_peak_memory_stats(device)
+        train_loss, supervised_loss, temporal_loss, clinical_loss = train_epoch(
+            model,
+            loaders["train"],
+            optimizer,
+            device,
+            args.time_weight,
+            args.clinical_weight,
+        )
+
+        synchronize_device(device)
+        train_seconds = time.perf_counter() - epoch_started
+        val_started = time.perf_counter()
+        val = evaluate_dynamics(
+            model,
+            loaders["val"],
+            device,
+            normalizer,
+            max_horizon=args.rollout_steps,
+        )
+
+        synchronize_device(device)
+        val_seconds = time.perf_counter() - val_started
+        throughput = len(bundle["datasets"]["train"]) / max(train_seconds, 1e-9)
+        # 早停使用多步验证误差，
+        # 与单步预测指标分别记录。
+        val_loss = sum(
+            item["mse"]
+            * 0.5 ** (item["horizon"] - 1)
+            for item in val["rollout"]
+        )
+
+        val_latent_loss = val_loss
+        clinical_metrics = [m for m in val["per_feature"].values() if m["count"] > 0]
+        clinical_count = sum(m["count"] for m in clinical_metrics)
+        val_clinical_loss = (sum(m["normalized_rmse"] ** 2 * m["count"] for m in clinical_metrics) / clinical_count) if clinical_count else 0.0
+        if args.clinical_weight and not clinical_count:
+            raise RuntimeError("No observed clinical validation targets")
+        val_loss = val_latent_loss + args.clinical_weight * val_clinical_loss
+
+        val_baseline = sum(
+            item["baseline_mse"]
+            * 0.5 ** (item["horizon"] - 1)
+            for item in val["rollout"]
+        )
+
+        if not math.isfinite(val_loss):
+            raise RuntimeError("验证损失异常")
+
+        improved = val_loss < best_val
+
+        if improved:
+
+            best_val = val_loss
+
+            best_epoch = epoch
+
+            stale = 0
+
+            torch.save(
+                {
+                    "model_state": model.state_dict(),
+                    "normalizer": saved,
+                    "config": config,
+                    "epoch": epoch,
+                    "val_loss": val_loss,
+                },
+                args.out / "best.pt",
+            )
+
+        else:
+
+            stale += 1
+
+        history.append({
+            "epoch": epoch,
+            "train_loss": train_loss,
+            "train_supervised_loss": supervised_loss,
+            "train_time_loss": temporal_loss,
+            "train_clinical_loss": clinical_loss,
+            "val_loss": val_loss,
+            "val_latent_loss": val_latent_loss,
+            "val_clinical_loss": val_clinical_loss,
+            "val_baseline_mse": val_baseline,
+            "val_single_step_mse": val["mse"],
+            "best": improved,
+            "train_seconds": train_seconds,
+            "val_seconds": val_seconds,
+            "epoch_seconds": time.perf_counter() - epoch_started,
+            "patients_per_second": throughput,
+            "peak_gpu_memory_mb": (torch.cuda.max_memory_allocated(device) / 1e6 if torch.device(device).type == "cuda" else None),
+        })
+
+        atomic_json(
+            args.out / "history.json",
+            history,
+        )
+
+        elapsed = time.perf_counter() - epoch_started
+        print(
+            f"Epoch {epoch:03d}/{args.epochs} | "
+            f"train {train_loss:.6f} "
+            f"(sup {supervised_loss:.6f} cli {clinical_loss:.6f} tmp {temporal_loss:.6f}) | "
+            f"val {val_loss:.6f} "
+            f"(lat {val_latent_loss:.6f} cli {val_clinical_loss:.6f}) | "
+            f"base {val_baseline:.6f} | "
+            f"best {best_epoch} ({best_val:.6f}) | "
+            f"pat {stale}/{args.patience} | "
+            f"{elapsed:.2f}s | train {train_seconds:.2f}s | val {val_seconds:.2f}s | {throughput:.1f} patients/s"
+            + (" *" if improved else ""),
+            flush=True,
+        )
+        if stale >= args.patience:
+
+            print(
+                f"Early stopping at {epoch}"
+            )
+
+            break
+
+    # ==================================================
+    # 4. 独立测试集评估
+    # ==================================================
+
+    print("[06 最优模型] 恢复验证集最优 checkpoint", flush=True)
+    best = torch.load(
+        args.out / "best.pt",
+        map_location="cpu",
+        weights_only=True,
+    )
+
+    model.load_state_dict(
+        best["model_state"]
+    )
+
+    model.to(device)
 
     print("[07 测试评价] 测试集不参与训练或权重选择；评价多步预测及临床指标", flush=True)
     test = evaluate_dynamics(

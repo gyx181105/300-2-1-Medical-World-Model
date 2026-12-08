@@ -23,6 +23,7 @@ import argparse
 import json
 import math
 import random
+import time
 from pathlib import Path
 
 import torch
@@ -465,7 +466,11 @@ def main():
     parser.add_argument("--encoder", choices=["gru", "mlp", "lstm"], default="gru")
     parser.add_argument("--decoder", choices=["mlp", "linear"], default="mlp")
 
+    parser.add_argument("--explain", action="store_true", help="打印每轮训练的详细执行过程")
     args = parser.parse_args()
+    started = time.perf_counter()
+    print("[01 初始化] MWM-O：联合训练 Encoder + Decoder", flush=True)
+    print(f"  数据={args.data} | 输出={args.out} | epochs={args.epochs} | batch={args.batch_size} | lr={args.lr}", flush=True)
 
     if args.epochs < 1:
         parser.error("epochs 必须大于0")
@@ -497,6 +502,7 @@ def main():
     # 加载 MSP 数据集
     # --------------------------------------------------------
 
+    print('[02 数据准备] 校验数据指纹、划分患者、构建标准化与 DataLoader', flush=True)
     training_data_hash = dataset_sha256(args.data)
     bundle = create_msp_loaders(
         args.data,
@@ -508,6 +514,7 @@ def main():
 
     normalizer = bundle["normalizer"]
 
+    print("[03 模型构建] Encoder → 潜在状态 → Decoder；两者均参与优化", flush=True)
     model = ObservationModel(
         hidden_dim=128,
         latent_dim=128,
@@ -515,6 +522,7 @@ def main():
         decoder_config={"type": args.decoder},
     ).to(device)
 
+    print('[04 优化器] AdamW；仅更新优化器所包含的参数', flush=True)
     optimizer = torch.optim.AdamW(
         model.parameters(),
         lr=args.lr,
@@ -589,6 +597,8 @@ def main():
     # 正式训练
     # --------------------------------------------------------
 
+    print("[05 训练循环] 前向计算 → 损失 → 反向传播 → 参数更新 → 验证 → 保存最优权重", flush=True)
+    print(f"  数据划分: { {k: len(v) for k,v in bundle['datasets'].items()} } | batches/epoch={len(loaders['train'])}", flush=True)
     best_val = float("inf")
     best_epoch = 0
     stale_epochs = 0
@@ -599,6 +609,9 @@ def main():
         args.epochs + 1,
     ):
 
+        epoch_started = time.perf_counter()
+        if args.explain:
+            print(f"[Epoch {epoch}/{args.epochs}] TRAIN: 遮蔽观测值 → 编码 → 解码 → 重建误差 → 更新 Encoder/Decoder", flush=True)
         train_loss = train_epoch(
             model,
             loaders["train"],
@@ -607,6 +620,8 @@ def main():
             args.mask_ratio,
         )
 
+        if args.explain:
+            print("  VALIDATE: 独立验证集，不更新参数", flush=True)
         val = evaluate(
             model,
             loaders["val"],
@@ -625,6 +640,8 @@ def main():
 
         improved = val_loss < best_val
 
+        if args.explain:
+            print(f"  LOSS: reconstruction={train_loss:.6f}, validation={val_loss:.6f}", flush=True)
         if improved:
 
             best_val = val_loss
@@ -677,6 +694,7 @@ def main():
             f"{marker}"
         )
 
+        print(f"  Best epoch={best_epoch} | best val={best_val:.6f} | patience={stale_epochs}/{args.patience} | elapsed={time.perf_counter()-epoch_started:.2f}s" + (" | saved best.pt" if improved else ""), flush=True)
         if stale_epochs >= args.patience:
 
             print(
@@ -689,6 +707,7 @@ def main():
     # 加载最优模型
     # --------------------------------------------------------
 
+    print("[06 最优模型] 恢复验证集最优 checkpoint", flush=True)
     checkpoint = torch.load(
         args.out / "best.pt",
         map_location="cpu",
@@ -723,6 +742,7 @@ def main():
     # --------------------------------------------------------
 
     # 测试集不参与早停或权重选择。
+    print("[07 测试评价] 测试集不参与训练或权重选择", flush=True)
     test = evaluate(
         model,
         loaders["test"],
@@ -798,6 +818,7 @@ def main():
             f"MAE={metrics['mae']:.4f}"
         )
 
+    print(f"[08 完成] 总耗时 {time.perf_counter()-started:.2f}s | history.json / best.pt / evaluation.json", flush=True)
     print("\nArtifacts:", args.out)
 
     print("=" * 65)

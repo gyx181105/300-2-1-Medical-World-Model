@@ -112,12 +112,12 @@ function IndependentBenchmark(){
 
 export default function BenchmarkPage() {
   const [reportId,setReportId]=useState("")
-  const [tab,setTab]=useState<"jobs"|"observation"|"dynamics"|"independent"|"probability"|"experiments"|"robustness">("dynamics")
-  const runs = useQuery({queryKey:["benchmark-runs"],queryFn:fetchRuns,refetchInterval:10000})
+  const [tab,setTab]=useState<"jobs"|"observation"|"dynamics"|"independent"|"probability"|"experiments"|"robustness">("jobs")
+  const runs = useQuery({queryKey:["benchmark-runs"],queryFn:fetchRuns,refetchInterval:10000,enabled:tab==="experiments"})
   const available = (runs.data ?? []).filter(r=>r.model==="MWM-P" && r.status==="completed")
   const [selection,setSelection] = useState<string[] | null>(null)
   const ids = (selection ?? available.map(r=>r.id).slice(0,5)).filter(id=>available.some(r=>r.id===id))
-  const details = useQueries({queries:ids.map(id=>({queryKey:["benchmark-detail",id],queryFn:()=>fetchRun(id)}))})
+  const details = useQueries({queries:(tab==="experiments"?ids:[]).map(id=>({queryKey:["benchmark-detail",id],queryFn:()=>fetchRun(id)}))})
   const histories = useQueries({queries:ids.map(id=>({queryKey:["benchmark-history",id],queryFn:()=>fetchHistory(id)}))})
   const models = details.flatMap((q,i)=>{
     if(!q.data?.evaluation) return []
@@ -131,7 +131,17 @@ export default function BenchmarkPage() {
   const features = [...new Set(models.flatMap(m=>Object.keys(m.features)))]
   return <div className="space-y-5">
     <header><h1 className="text-2xl font-semibold tracking-tight">Benchmark Center</h1><p className="text-xs text-muted-foreground mt-1">MWM · Experiment comparison · Research only</p></header>
-    <div className="flex flex-wrap gap-2 border-b border-border pb-2">{(["jobs","dynamics","observation","independent","probability","robustness","experiments"] as const).map(t=><button key={t} onClick={()=>{setReportId("");setTab(t)}} className={"px-3 py-2 text-sm rounded-md "+(tab===t?"bg-muted font-semibold":"text-muted-foreground")}>{t==="jobs"?"Run Benchmark":t==="dynamics"?"Dynamics":t==="observation"?"Observation":t==="independent"?"Independent":t==="probability"?"Probability":t==="robustness"?"Robustness Lab":"Model Comparison"}</button>)}</div>
+    <nav aria-label="Benchmark sections" className="flex flex-wrap items-center gap-2 border-b border-border pb-2">
+      {(["jobs","observation","dynamics","probability","robustness"] as const).map(t=><button key={t} aria-current={tab===t?"page":undefined} onClick={()=>{setReportId("");setTab(t)}} className={"px-3 py-2 text-sm rounded-md "+(tab===t?"bg-muted font-semibold":"text-muted-foreground hover:bg-muted/50")}>{({jobs:"Run Benchmark",observation:"Observation",dynamics:"Dynamics",probability:"Uncertainty",robustness:"Robustness"})[t]}</button>)}
+      <div className="ml-auto flex items-center gap-2">
+        <select aria-label="Legacy Benchmark" className="control text-xs" value={tab==="independent"||tab==="experiments"?tab:""} onChange={e=>{const v=e.target.value;if(v==="independent"||v==="experiments"){setReportId("");setTab(v)}}}>
+          <option value="" disabled>Legacy Benchmark</option>
+          <option value="independent">MWM-P · Independent</option>
+          <option value="experiments">MWM-P · Model Comparison</option>
+        </select>
+      </div>
+    </nav>
+    {(tab==="probability"||tab==="robustness"||tab==="independent"||tab==="experiments")&&<div className="rounded-md border border-border px-3 py-2 text-xs text-muted-foreground">MWM-P evaluation · Existing prediction-model tools. Observation and Dynamics adaptation is not yet available in this section.</div>}
     {tab==="jobs"&&<BenchmarkJobs onReport={(stage,id)=>{setReportId(id);setTab(stage)}}/>}
     {tab==="dynamics"&&<DynamicsBenchmark key={reportId} initialReport={reportId}/>}
     {tab==="observation"&&<ObservationBenchmark key={reportId} initialReport={reportId}/>}

@@ -6,7 +6,7 @@
         "research_only": true
       },
       "data": {
-        "path": "artifacts/msp-v02"
+        "path": "artifacts/msp-v-100"
       },
       "model": {
         "encoder": {

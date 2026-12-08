@@ -466,7 +466,11 @@ def main():
     parser.add_argument("--encoder", choices=["gru", "mlp", "lstm"], default="gru")
     parser.add_argument("--decoder", choices=["mlp", "linear"], default="mlp")
 
-    parser.add_argument("--explain", action="store_true", help="打印每轮训练的详细执行过程")
+    parser.add_argument(
+        "--explain",
+        action="store_true",
+        help="在训练开始时说明流程；每轮仍只打印一行状态",
+    )
     args = parser.parse_args()
     started = time.perf_counter()
     print("[01 初始化] MWM-O：联合训练 Encoder + Decoder", flush=True)
@@ -597,8 +601,18 @@ def main():
     # 正式训练
     # --------------------------------------------------------
 
-    print("[05 训练循环] 前向计算 → 损失 → 反向传播 → 参数更新 → 验证 → 保存最优权重", flush=True)
-    print(f"  数据划分: { {k: len(v) for k,v in bundle['datasets'].items()} } | batches/epoch={len(loaders['train'])}", flush=True)
+    print("[05 训练循环] 前向 → 损失 → 反向 → 更新 → 验证 → 保存最优", flush=True)
+    print(
+        f"  splits={ {k: len(v) for k, v in bundle['datasets'].items()} } | "
+        f"batches/epoch={len(loaders['train'])}",
+        flush=True,
+    )
+    if args.explain:
+        print(
+            "  [explain] 每轮: mask 观测 → Encoder → Decoder → 重建损失 → "
+            "更新参数 → 验证集评估（不更新）→ 更优则保存 best.pt",
+            flush=True,
+        )
     best_val = float("inf")
     best_epoch = 0
     stale_epochs = 0
@@ -610,8 +624,6 @@ def main():
     ):
 
         epoch_started = time.perf_counter()
-        if args.explain:
-            print(f"[Epoch {epoch}/{args.epochs}] TRAIN: 遮蔽观测值 → 编码 → 解码 → 重建误差 → 更新 Encoder/Decoder", flush=True)
         train_loss = train_epoch(
             model,
             loaders["train"],
@@ -620,8 +632,6 @@ def main():
             args.mask_ratio,
         )
 
-        if args.explain:
-            print("  VALIDATE: 独立验证集，不更新参数", flush=True)
         val = evaluate(
             model,
             loaders["val"],
@@ -640,8 +650,6 @@ def main():
 
         improved = val_loss < best_val
 
-        if args.explain:
-            print(f"  LOSS: reconstruction={train_loss:.6f}, validation={val_loss:.6f}", flush=True)
         if improved:
 
             best_val = val_loss
@@ -683,18 +691,18 @@ def main():
             history,
         )
 
-        marker = "*" if improved else ""
-
+        elapsed = time.perf_counter() - epoch_started
         print(
-            f"Epoch {epoch:03d} | "
-            f"Train {train_loss:.6f} | "
-            f"Val {val_loss:.6f} | "
-            f"Baseline "
-            f"{val['baseline_mse']:.6f} "
-            f"{marker}"
+            f"Epoch {epoch:03d}/{args.epochs} | "
+            f"train {train_loss:.6f} | "
+            f"val {val_loss:.6f} | "
+            f"base {val['baseline_mse']:.6f} | "
+            f"best {best_epoch} ({best_val:.6f}) | "
+            f"pat {stale_epochs}/{args.patience} | "
+            f"{elapsed:.2f}s"
+            + (" *" if improved else ""),
+            flush=True,
         )
-
-        print(f"  Best epoch={best_epoch} | best val={best_val:.6f} | patience={stale_epochs}/{args.patience} | elapsed={time.perf_counter()-epoch_started:.2f}s" + (" | saved best.pt" if improved else ""), flush=True)
         if stale_epochs >= args.patience:
 
             print(

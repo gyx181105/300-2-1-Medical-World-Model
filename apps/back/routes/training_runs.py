@@ -271,7 +271,7 @@ def dynamics_experiments():
         if not isinstance(algorithm, dict) or report.get("algorithm", algorithm) != algorithm:
             continue
         fingerprints = experiment_fingerprints(config, splits, algorithm)
-        runs.append({"id": path.name, "algorithm": algorithm, "config": config,
+        runs.append({"id": path.name, "modified_at": (path / "evaluation.json").stat().st_mtime, "algorithm": algorithm, "config": config,
                      "report": report, "history": history, **fingerprints})
     return {"runs": runs}
 
@@ -298,7 +298,7 @@ def dynamics_benchmark_reports():
         provenance = report.get("provenance") or {}
         # Legacy reports cannot establish content equivalence; isolate them.
         protocol = provenance.get("protocol_id") or ("unverified-" + file.stem)
-        reports.append({"id": file.stem, "protocol_id": split + ":" + protocol,
+        reports.append({"id": file.stem, "modified_at": file.stat().st_mtime, "protocol_id": split + ":" + protocol,
                         "algorithm": config.get("algorithm", {"type": "mlp"}),
                         "config": config, "history": [], "split": split,
                         "report": {"best_epoch": report.get("best_epoch"), "test": metrics},
@@ -322,7 +322,7 @@ def observation_benchmark_reports():
             continue
         if not isinstance(report.get("provenance"), dict) or not report["provenance"].get("protocol_id"):
             continue
-        reports.append({"id": file.stem, "report": report})
+        reports.append({"id": file.stem, "modified_at": file.stat().st_mtime, "report": report})
     return {"reports": reports}
 
 

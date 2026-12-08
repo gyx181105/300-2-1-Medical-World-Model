@@ -306,6 +306,26 @@ def dynamics_benchmark_reports():
     return {"runs": reports}
 
 
+@router.get("/benchmark/observation")
+def observation_benchmark_reports():
+    root = ARTIFACTS_DIR / "benchmarks"
+    reports = []
+    if root.is_symlink():
+        return {"reports": reports}
+    for file in sorted(root.glob("*.json")):
+        if file.is_symlink() or not file.is_file():
+            continue
+        report = read_json(file)
+        if not isinstance(report, dict) or report.get("model") != "MWM-O":
+            continue
+        if report.get("split") not in ("val", "test") or not isinstance(report.get("metrics"), dict):
+            continue
+        if not isinstance(report.get("provenance"), dict) or not report["provenance"].get("protocol_id"):
+            continue
+        reports.append({"id": file.stem, "report": report})
+    return {"reports": reports}
+
+
 @router.get("/{run_id}")
 def get_run(run_id: str):
 

@@ -73,6 +73,9 @@ class DataConfig(StrictConfig):
     # MSP 数据集所在目录。
     path: Path = Path("artifacts/msp-v01")
 
+    # 仅使用前 N 名患者（按 ID 排序后截断）；None 表示全量。
+    max_patients: int | None = Field(default=None, ge=10)
+
 
 # ============================================================
 # 4. 模型架构配置
@@ -383,6 +386,11 @@ def build_observation_args(
         "--device",
         config.runtime.device,
     ]
+    if config.data.max_patients is not None:
+        args.extend([
+            "--max-patients",
+            str(config.data.max_patients),
+        ])
     if config.model.encoder.type == "transformer":
         encoder = config.model.encoder
         if 128 % encoder.num_heads:
@@ -440,6 +448,11 @@ def build_dynamics_args(
         "--device",
         config.runtime.device,
     ]
+    if config.data.max_patients is not None:
+        args.extend([
+            "--max-patients",
+            str(config.data.max_patients),
+        ])
 
     # 只传入当前算法实际使用的专属参数。
     if algorithm.type == "time_gated_residual":

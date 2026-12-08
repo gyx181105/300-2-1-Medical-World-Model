@@ -35,6 +35,7 @@ from packages.data.schemas import (
 
 from packages.data.msp_dataset import (
     create_msp_loaders,
+    resolve_msp_patient_ids,
 )
 
 from packages.world_model.dynamics_model import DynamicsModel
@@ -487,6 +488,12 @@ def main():
     parser.add_argument("--decoder", choices=["mlp", "linear"], default="mlp")
 
     parser.add_argument(
+        "--max-patients",
+        type=int,
+        default=None,
+        help="仅使用前 N 名患者（按 ID 排序后截断），便于快速试跑",
+    )
+    parser.add_argument(
         "--explain",
         action="store_true",
         help="在训练开始时说明流程；每轮仍只打印一行状态",
@@ -508,6 +515,9 @@ def main():
     if not 0 < args.mask_ratio < 1:
         parser.error("mask-ratio 必须位于(0,1)")
 
+    if args.max_patients is not None and args.max_patients < 10:
+        parser.error("max-patients 至少为 10")
+
     random.seed(args.seed)
 
     torch.manual_seed(args.seed)
@@ -527,12 +537,29 @@ def main():
     # --------------------------------------------------------
 
     print('[02 数据准备] 校验数据指纹、划分患者、构建标准化与 DataLoader', flush=True)
-    training_data_hash = dataset_sha256(args.data)
+    selected_ids = resolve_msp_patient_ids(
+        args.data,
+        max_patients=args.max_patients,
+    )
+    if args.max_patients is not None:
+        print(
+            f"  max_patients={args.max_patients} → 实际加载 {len(selected_ids)} 名患者",
+            flush=True,
+        )
+    training_data_hash = dataset_sha256(
+        args.data,
+        patient_ids=(
+            selected_ids
+            if args.max_patients is not None
+            else None
+        ),
+    )
     bundle = create_msp_loaders(
         args.data,
         batch_size=args.batch_size,
         seed=args.seed,
         pin_memory=(device.type == "cuda"),
+        max_patients=args.max_patients,
     )
 
     loaders = bundle["loaders"]
@@ -612,7 +639,14 @@ def main():
         if p.requires_grad
     )
 
-    if dataset_sha256(args.data) != training_data_hash:
+    if dataset_sha256(
+        args.data,
+        patient_ids=(
+            selected_ids
+            if args.max_patients is not None
+            else None
+        ),
+    ) != training_data_hash:
         raise RuntimeError('Dataset changed during loading')
     config = {
         'training_dataset_sha256': training_data_hash,
@@ -624,6 +658,7 @@ def main():
         "decoder_config": model.decoder_config,
         "research_only": True,
         "data": str(args.data),
+        "max_patients": args.max_patients,
         "hidden_dim": 128,
         "latent_dim": 128,
         "input_dim": model.input_dim,
@@ -833,7 +868,14 @@ def main():
         seed=2027,
     )
 
-    if dataset_sha256(args.data) != training_data_hash:
+    if dataset_sha256(
+        args.data,
+        patient_ids=(
+            selected_ids
+            if args.max_patients is not None
+            else None
+        ),
+    ) != training_data_hash:
         raise RuntimeError('Dataset changed during training; evaluation not published')
     report = {
         "model": "MWM-O",

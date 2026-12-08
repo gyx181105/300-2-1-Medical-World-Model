@@ -672,6 +672,7 @@ def run_data_diagnostics(
         root=config.data.path,
         batch_size=config.observation.batch_size,
         seed=config.experiment.seed,
+        max_patients=config.data.max_patients,
     )
 
     normalizer = data["normalizer"]
@@ -833,6 +834,12 @@ def main() -> None:
         default=None,
         help="覆盖配置中的 runtime.device（服务器 GPU 训练用 cuda）",
     )
+    parser.add_argument(
+        "--max-patients",
+        type=int,
+        default=None,
+        help="仅使用前 N 名患者（按 ID 排序后截断），覆盖配置 data.max_patients",
+    )
     args = parser.parse_args()
 
     # 所有配置中的相对路径统一以项目根目录为准。
@@ -843,6 +850,10 @@ def main() -> None:
     config = load_config(source_config)
     if args.device is not None:
         config.runtime.device = args.device
+    if args.max_patients is not None:
+        if args.max_patients < 10:
+            parser.error("--max-patients 至少为 10")
+        config.data.max_patients = args.max_patients
 
     if args.diagnose_data:
         if args.dry_run:

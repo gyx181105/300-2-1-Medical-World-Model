@@ -33,6 +33,7 @@ from packages.data.dataset import (
 
 from packages.data.msp_dataset import (
     create_msp_loaders,
+    resolve_msp_patient_ids,
 )
 
 from packages.world_model.dynamics_model import (
@@ -228,6 +229,12 @@ def main():
     parser.add_argument('--step-days', type=float, default=30.0)
     parser.add_argument('--clinical-weight', type=float, default=0.0)
     parser.add_argument(
+        "--max-patients",
+        type=int,
+        default=None,
+        help="仅使用前 N 名患者（按 ID 排序后截断），须与 MWM-O 一致",
+    )
+    parser.add_argument(
         "--explain",
         action="store_true",
         help="在训练开始时说明流程；每轮仍只打印一行状态",
@@ -245,6 +252,8 @@ def main():
         parser.error('clinical-weight must be finite and nonnegative')
     if not math.isfinite(args.time_weight) or args.time_weight < 0:
         parser.error('time-weight must be finite and nonnegative')
+    if args.max_patients is not None and args.max_patients < 10:
+        parser.error("max-patients 至少为 10")
     algorithm = {"type": args.dynamics}
     if args.dynamics == "neural_ode":
         if not math.isfinite(args.step_days) or args.step_days <= 0:
@@ -302,12 +311,29 @@ def main():
     # ==================================================
 
     print('[02 数据准备] 校验数据指纹、划分患者、构建标准化与 DataLoader', flush=True)
-    training_data_hash = dataset_sha256(args.data)
+    selected_ids = resolve_msp_patient_ids(
+        args.data,
+        max_patients=args.max_patients,
+    )
+    if args.max_patients is not None:
+        print(
+            f"  max_patients={args.max_patients} → 实际加载 {len(selected_ids)} 名患者",
+            flush=True,
+        )
+    training_data_hash = dataset_sha256(
+        args.data,
+        patient_ids=(
+            selected_ids
+            if args.max_patients is not None
+            else None
+        ),
+    )
     bundle = create_msp_loaders(
         args.data,
         batch_size=args.batch_size,
         seed=seed,
         pin_memory=(torch.device(device).type == "cuda"),
+        max_patients=args.max_patients,
     )
 
     if source_config.get('training_dataset_sha256') not in (None, training_data_hash):
@@ -474,8 +500,19 @@ def main():
         if not parameter.requires_grad
     )
 
-    if dataset_sha256(args.data) != training_data_hash:
+    if dataset_sha256(
+        args.data,
+        patient_ids=(
+            selected_ids
+            if args.max_patients is not None
+            else None
+        ),
+    ) != training_data_hash:
         raise RuntimeError('Dataset changed during loading')
+    if source_config.get("max_patients") != args.max_patients:
+        raise RuntimeError(
+            "max_patients 与 MWM-O checkpoint 不一致"
+        )
     config = {
         'training_dataset_sha256': training_data_hash,
         'training_splits_sha256': json_sha256(bundle['split_ids']),
@@ -487,6 +524,7 @@ def main():
         "selection_metric": "latent_rollout_plus_weighted_clinical_mse",
         "research_only": True,
         "data": str(args.data),
+        "max_patients": args.max_patients,
         "observation_checkpoint": str(
             checkpoint_path
         ),
@@ -717,7 +755,14 @@ def main():
         max_horizon=5,
     )
 
-    if dataset_sha256(args.data) != training_data_hash:
+    if dataset_sha256(
+        args.data,
+        patient_ids=(
+            selected_ids
+            if args.max_patients is not None
+            else None
+        ),
+    ) != training_data_hash:
         raise RuntimeError('Dataset changed during training; evaluation not published')
     report = {
         "model": "MWM-D",

@@ -26,13 +26,17 @@ def json_sha256(value):
     ).hexdigest()
 
 
-def dataset_sha256(root):
-    """Hash all dataset JSON files.
+def dataset_sha256(root, patient_ids=None):
+    """Hash dataset JSON files.
 
     Repeated calls in the same process (train start / mid / end checks) reuse an
     in-memory cache keyed by directory identity + manifest mtime/size.
     A sidecar ``.dataset_sha256`` is also written so subsequent runs skip the
     full 10k-file walk when the manifest is unchanged.
+
+    When ``patient_ids`` is provided (e.g. ``--max-patients``), only those
+    patient files are hashed — faster for smoke runs and matches the subset
+    actually used for training.
     """
     root = Path(root).resolve()
     manifest = root / "manifest.json"
@@ -40,56 +44,91 @@ def dataset_sha256(root):
         raise ValueError("Dataset manifest or JSON files missing")
 
     st = manifest.stat()
-    cache_key = (str(root), st.st_mtime_ns, st.st_size, os.cpu_count() or 0)
+    subset_key = (
+        tuple(sorted(patient_ids))
+        if patient_ids is not None
+        else None
+    )
+    cache_key = (
+        str(root),
+        st.st_mtime_ns,
+        st.st_size,
+        os.cpu_count() or 0,
+        subset_key,
+    )
     cached = _DATASET_HASH_CACHE.get(cache_key)
     if cached is not None:
         return cached
 
-    sidecar = root / ".dataset_sha256"
-    if sidecar.is_file():
-        try:
-            payload = json.loads(sidecar.read_text(encoding="utf-8"))
-            if (
-                payload.get("manifest_mtime_ns") == st.st_mtime_ns
-                and payload.get("manifest_size") == st.st_size
-                and isinstance(payload.get("sha256"), str)
-                and len(payload["sha256"]) == 64
-            ):
-                _DATASET_HASH_CACHE[cache_key] = payload["sha256"]
-                return payload["sha256"]
-        except (OSError, ValueError, TypeError, KeyError):
-            pass
+    if subset_key is None:
+        sidecar = root / ".dataset_sha256"
+        if sidecar.is_file():
+            try:
+                payload = json.loads(sidecar.read_text(encoding="utf-8"))
+                if (
+                    payload.get("manifest_mtime_ns") == st.st_mtime_ns
+                    and payload.get("manifest_size") == st.st_size
+                    and isinstance(payload.get("sha256"), str)
+                    and len(payload["sha256"]) == 64
+                ):
+                    _DATASET_HASH_CACHE[cache_key] = payload["sha256"]
+                    return payload["sha256"]
+            except (OSError, ValueError, TypeError, KeyError):
+                pass
 
-    files = sorted(root.rglob("*.json"))
-    if not files:
-        raise ValueError("Dataset manifest or JSON files missing")
-    if any(p.is_symlink() for p in files):
-        raise ValueError("Symlinked dataset files are unsupported")
+        files = sorted(root.rglob("*.json"))
+        if not files:
+            raise ValueError("Dataset manifest or JSON files missing")
+        if any(p.is_symlink() for p in files):
+            raise ValueError("Symlinked dataset files are unsupported")
+
+        digest = json_sha256(
+            [
+                (p.relative_to(root).as_posix(), file_sha256(p))
+                for p in files
+            ]
+        )
+        _DATASET_HASH_CACHE[cache_key] = digest
+        try:
+            tmp = sidecar.with_suffix(".sha256.tmp")
+            tmp.write_text(
+                json.dumps(
+                    {
+                        "sha256": digest,
+                        "manifest_mtime_ns": st.st_mtime_ns,
+                        "manifest_size": st.st_size,
+                        "n_json": len(files),
+                    },
+                    indent=2,
+                ),
+                encoding="utf-8",
+            )
+            tmp.replace(sidecar)
+        except OSError:
+            pass
+        return digest
+
+    files = []
+    for patient_id in subset_key:
+        if Path(patient_id).name != patient_id:
+            raise ValueError("非法患者 ID")
+        path = root / f"{patient_id}.json"
+        if not path.is_file():
+            raise ValueError(f"患者文件缺失: {path}")
+        if path.is_symlink():
+            raise ValueError("Symlinked dataset files are unsupported")
+        files.append(path)
 
     digest = json_sha256(
         [
-            (p.relative_to(root).as_posix(), file_sha256(p))
-            for p in files
+            ("subset", len(files)),
+            *[
+                (p.relative_to(root).as_posix(), file_sha256(p))
+                for p in files
+            ],
         ]
     )
     _DATASET_HASH_CACHE[cache_key] = digest
-    try:
-        tmp = sidecar.with_suffix(".sha256.tmp")
-        tmp.write_text(
-            json.dumps(
-                {
-                    "sha256": digest,
-                    "manifest_mtime_ns": st.st_mtime_ns,
-                    "manifest_size": st.st_size,
-                    "n_json": len(files),
-                },
-                indent=2,
-            ),
-            encoding="utf-8",
-        )
-        tmp.replace(sidecar)
-    except OSError:
-        pass
     return digest
 
 

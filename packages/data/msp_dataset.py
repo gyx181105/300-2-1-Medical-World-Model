@@ -53,20 +53,18 @@ def _load_one_trajectory(
     return trajectory
 
 
-def load_msp_trajectories(
+def resolve_msp_patient_ids(
     root: str | Path,
-    *,
-    workers: int | None = None,
-) -> list[PatientTrajectory]:
+    max_patients: int | None = None,
+) -> list[str]:
+    """读取 manifest 中的患者 ID；可选按排序后截断。"""
 
     root = Path(root)
-
     manifest = json.loads(
         (root / "manifest.json").read_text(
             encoding="utf-8"
         )
     )
-
     patient_ids = manifest["patient_ids"]
 
     if len(patient_ids) != len(set(patient_ids)):
@@ -74,6 +72,29 @@ def load_msp_trajectories(
 
     if manifest["n"] != len(patient_ids):
         raise ValueError("manifest 患者数量不一致")
+
+    if max_patients is None:
+        return list(patient_ids)
+
+    if max_patients < 10:
+        raise ValueError("max_patients 至少为 10")
+
+    # 先按 ID 排序再截断，保证相同 max_patients 可复现。
+    return sorted(patient_ids)[:max_patients]
+
+
+def load_msp_trajectories(
+    root: str | Path,
+    *,
+    workers: int | None = None,
+    max_patients: int | None = None,
+) -> list[PatientTrajectory]:
+
+    root = Path(root)
+    patient_ids = resolve_msp_patient_ids(
+        root,
+        max_patients=max_patients,
+    )
 
     if not patient_ids:
         return []
@@ -459,6 +480,7 @@ def create_msp_loaders(
     max_visits: int = 24,
     precompute_normalization: bool = True,
     pin_memory: bool = False,
+    max_patients: int | None = None,
 ) -> dict:
     """
     创建 MSP 训练数据加载器。
@@ -470,9 +492,15 @@ def create_msp_loaders(
     pin_memory:
         CUDA 环境下可开启。
         macOS / CPU 默认关闭。
+
+    max_patients:
+        仅加载前 N 名患者（按 ID 排序后截断），便于快速试跑。
     """
 
-    trajectories = load_msp_trajectories(root)
+    trajectories = load_msp_trajectories(
+        root,
+        max_patients=max_patients,
+    )
 
     splits = split_patients(
         trajectories,

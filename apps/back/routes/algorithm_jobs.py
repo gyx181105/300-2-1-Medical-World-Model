@@ -311,6 +311,49 @@ def create_batch(config: BenchmarkBatch):
         return {"jobs": records}
 
 
+@router.get("/live/training")
+def live_training():
+    from packages.training.live_monitor import ROOT as LIVE_ROOT
+    records = []
+    for path in LIVE_ROOT.glob("*.json"):
+        try:
+            row = json.loads(path.read_text())
+            if row["status"] == "running":
+                try:
+                    os.kill(int(row["pid"]), 0)
+                except ProcessLookupError:
+                    row["status"] = "interrupted"
+                except PermissionError:
+                    pass
+            records.append(row)
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+    records.sort(key=lambda row: row["started_at"], reverse=True)
+    return {"runs": records}
+
+
+@router.get("/live/training/{run_id}")
+def live_training_metrics(run_id: str):
+    from packages.training.live_monitor import ROOT as LIVE_ROOT
+    if not re.fullmatch(r"[0-9a-f]{32}", run_id):
+        raise HTTPException(404, "Run not found")
+    try:
+        row = json.loads((LIVE_ROOT / (run_id + ".json")).read_text())
+    except (OSError, ValueError):
+        raise HTTPException(404, "Run not found")
+    result = {"history": [], "report": None}
+    out = Path(row["out"]).resolve()
+    # Only serve artifacts inside the project artifact directory.
+    if not out.is_relative_to(ARTIFACTS_DIR.resolve()):
+        raise HTTPException(400, "Live output must be inside artifacts")
+    for key, name in (("history", "history.json"), ("report", "evaluation.json")):
+        try:
+            result[key] = json.loads((out / name).read_text())
+        except (OSError, ValueError):
+            pass
+    return result
+
+
 @router.get("/{job_id}/metrics")
 def metrics(job_id: str):
     with LOCK:
@@ -402,7 +445,7 @@ def launch_job(job):
                          "time_weight", "clinical_weight", "rollout_steps"}
     for key, value in c.model_dump(include=keys).items():
         cmd.extend(["--" + ("dynamics" if key == "algorithm" else key.replace("_", "-")), str(value)])
-    env = dict(os.environ, PYTHONPATH=str(PROJECT_ROOT))
+    env = dict(os.environ, PYTHONPATH=str(PROJECT_ROOT), MWM_MANAGED_JOB="1")
     job["status"] = "running"
     save(job)
     try:

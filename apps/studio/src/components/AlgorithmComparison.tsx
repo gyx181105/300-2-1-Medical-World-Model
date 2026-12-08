@@ -3,6 +3,18 @@ import { Link } from "react-router-dom"
 import { useQuery } from "@tanstack/react-query"
 
 const base = "/api/v1/algorithm-jobs"
+const parameterInfo: Record<string,{label:string;help:string;min:number;max?:number;step:number|string}> = {
+  epochs:{label:"Epochs",help:"Maximum training passes.",min:1,max:1000,step:1},
+  batch_size:{label:"Batch size",help:"Patients per training batch.",min:1,max:512,step:1},
+  lr:{label:"Learning rate",help:"Optimizer step scale (0 < LR ≤ 1).",min:0,max:1,step:"any"},
+  patience:{label:"Early stopping patience",help:"Epochs without validation improvement.",min:1,max:1000,step:1},
+  mask_ratio:{label:"Mask ratio",help:"Fraction of observed values hidden during training (0–1, exclusive).",min:0,max:1,step:"any"},
+  rollout_steps:{label:"Rollout steps",help:"Prediction horizons used in training.",min:1,max:20,step:1},
+  clinical_weight:{label:"Clinical loss weight",help:"Weight of decoded clinical prediction error.",min:0,step:"any"},
+  time_weight:{label:"Time consistency weight",help:"Weight of temporal consistency penalty.",min:0,step:"any"},
+  tau_days:{label:"Gate time scale (days)",help:"Time scale of the exponential residual gate.",min:0,max:3650,step:"any"},
+  step_days:{label:"ODE integration step (days)",help:"Maximum numerical integration step.",min:0,max:3650,step:"any"},
+}
 const algorithms = ["mlp", "residual", "time_gated_residual", "neural_ode"]
 type Stage = "observation" | "dynamics"
 type Job = {
@@ -93,7 +105,7 @@ export default function AlgorithmComparison({
   const sources = useQuery({
     queryKey: ["comparison-sources"],
     queryFn: () =>
-      api<{ datasets: string[]; runs: { id: string; stage: string }[] }>(
+      api<{ datasets: string[]; runs: { id: string; stage: string; encoder?: {type?:string}; decoder?: {type?:string}; checkpoint_modified_at?:string }[] }>(
         "/benchmark/sources",
       ),
   })
@@ -362,7 +374,7 @@ export default function AlgorithmComparison({
                   onChange={(e) => setObs(e.target.value)}
                 >
                   {observations.map((o) => (
-                    <option key={o.id}>{o.id}</option>
+                    <option key={o.id} value={o.id}>{[o.encoder?.type?.toUpperCase(),o.decoder?.type?.toUpperCase()].filter(Boolean).join(" + ") || "Observation"} · {o.id}{o.checkpoint_modified_at ? " · "+new Date(o.checkpoint_modified_at).toLocaleDateString() : ""}</option>
                   ))}
                 </select>
                 <span className="text-xs muted">
@@ -384,12 +396,13 @@ export default function AlgorithmComparison({
               )
               .map(([k, v]) => (
                 <label key={k} className="text-sm">
-                  {k.replaceAll("_", " ")}
+                  {parameterInfo[k]?.label ?? k.replaceAll("_", " ")}
                   <input
                     className="control w-full"
                     type="number"
-                    step="any"
-                    min={0}
+                    step={parameterInfo[k]?.step ?? "any"}
+                    min={parameterInfo[k]?.min ?? 0}
+                    max={parameterInfo[k]?.max}
                     value={v}
                     onChange={(e) =>
                       setConfig((c) => ({
@@ -398,6 +411,7 @@ export default function AlgorithmComparison({
                       }))
                     }
                   />
+                  <span className="block text-xs muted mt-1">{parameterInfo[k]?.help}</span>
                 </label>
               ))}
             <label>

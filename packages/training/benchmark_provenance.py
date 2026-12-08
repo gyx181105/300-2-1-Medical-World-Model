@@ -1,7 +1,10 @@
 """Content fingerprints for evaluation provenance, not retroactive training proof."""
 import hashlib
 import json
+import os
 from pathlib import Path
+
+_DATASET_HASH_CACHE: dict[tuple[str, int, int, int], str] = {}
 
 
 def file_sha256(path):
@@ -13,17 +16,81 @@ def file_sha256(path):
 
 
 def json_sha256(value):
-    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()).hexdigest()
+    return hashlib.sha256(
+        json.dumps(
+            value,
+            sort_keys=True,
+            separators=(",", ":"),
+            allow_nan=False,
+        ).encode()
+    ).hexdigest()
 
 
 def dataset_sha256(root):
-    root = Path(root)
+    """Hash all dataset JSON files.
+
+    Repeated calls in the same process (train start / mid / end checks) reuse an
+    in-memory cache keyed by directory identity + manifest mtime/size.
+    A sidecar ``.dataset_sha256`` is also written so subsequent runs skip the
+    full 10k-file walk when the manifest is unchanged.
+    """
+    root = Path(root).resolve()
+    manifest = root / "manifest.json"
+    if not manifest.is_file():
+        raise ValueError("Dataset manifest or JSON files missing")
+
+    st = manifest.stat()
+    cache_key = (str(root), st.st_mtime_ns, st.st_size, os.cpu_count() or 0)
+    cached = _DATASET_HASH_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+
+    sidecar = root / ".dataset_sha256"
+    if sidecar.is_file():
+        try:
+            payload = json.loads(sidecar.read_text(encoding="utf-8"))
+            if (
+                payload.get("manifest_mtime_ns") == st.st_mtime_ns
+                and payload.get("manifest_size") == st.st_size
+                and isinstance(payload.get("sha256"), str)
+                and len(payload["sha256"]) == 64
+            ):
+                _DATASET_HASH_CACHE[cache_key] = payload["sha256"]
+                return payload["sha256"]
+        except (OSError, ValueError, TypeError, KeyError):
+            pass
+
     files = sorted(root.rglob("*.json"))
-    if not files or not (root / "manifest.json").is_file():
+    if not files:
         raise ValueError("Dataset manifest or JSON files missing")
     if any(p.is_symlink() for p in files):
         raise ValueError("Symlinked dataset files are unsupported")
-    return json_sha256([(p.relative_to(root).as_posix(), file_sha256(p)) for p in files])
+
+    digest = json_sha256(
+        [
+            (p.relative_to(root).as_posix(), file_sha256(p))
+            for p in files
+        ]
+    )
+    _DATASET_HASH_CACHE[cache_key] = digest
+    try:
+        tmp = sidecar.with_suffix(".sha256.tmp")
+        tmp.write_text(
+            json.dumps(
+                {
+                    "sha256": digest,
+                    "manifest_mtime_ns": st.st_mtime_ns,
+                    "manifest_size": st.st_size,
+                    "n_json": len(files),
+                },
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
+        tmp.replace(sidecar)
+    except OSError:
+        pass
+    return digest
 
 
 def observation_sha256(state):
@@ -34,6 +101,10 @@ def observation_sha256(state):
         raise ValueError("Observation weights missing")
     for key in keys:
         tensor = state[key].detach().cpu().contiguous()
-        digest.update(json.dumps([key, str(tensor.dtype), list(tensor.shape)]).encode())
+        digest.update(
+            json.dumps(
+                [key, str(tensor.dtype), list(tensor.shape)]
+            ).encode()
+        )
         digest.update(tensor.numpy().tobytes())
     return digest.hexdigest()

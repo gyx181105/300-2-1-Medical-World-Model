@@ -71,6 +71,13 @@ Evaluation & Artifacts
     python scripts/train.py \
         --config configs/smoke.json \
         --dry-run
+
+覆盖已有同名实验产物后重跑：
+
+    python scripts/train.py \
+        --config configs/smoke.json \
+        --benchmark \
+        --force
 """
 
 from __future__ import annotations
@@ -79,6 +86,7 @@ import argparse
 import json
 import os
 import shlex
+import shutil
 import subprocess
 import sys
 
@@ -201,11 +209,39 @@ def build_command(
 # 5. 训练前检查
 # ============================================================
 
+def _ensure_under_artifacts(directory: Path) -> Path:
+    """Only allow deleting/clearing paths inside PROJECT_ROOT/artifacts."""
+    artifacts_root = (PROJECT_ROOT / "artifacts").resolve()
+    resolved = directory.resolve()
+    if not (
+        resolved == artifacts_root
+        or resolved.is_relative_to(artifacts_root)
+    ):
+        raise RuntimeError(
+            f"拒绝操作 artifacts 以外的路径: {directory}"
+        )
+    return resolved
+
+
+def clear_output_dir(directory: Path) -> None:
+    """Remove an existing experiment output directory under artifacts/."""
+    resolved = _ensure_under_artifacts(directory)
+    if not resolved.exists():
+        return
+    if not resolved.is_dir():
+        raise RuntimeError(f"输出路径不是目录: {directory}")
+    print(f"[force] removing {resolved}", flush=True)
+    shutil.rmtree(resolved)
+
+
 def validate_output_dir(
     directory: Path,
+    *,
+    force: bool = False,
 ) -> None:
     """
     防止新的训练覆盖历史实验。
+    force=True 时清空已有目录，便于同配置重跑。
     """
 
     if directory.exists():
@@ -216,10 +252,13 @@ def validate_output_dir(
             )
 
         if any(directory.iterdir()):
+            if force:
+                clear_output_dir(directory)
+                return
             raise RuntimeError(
                 f"实验输出目录非空: {directory}\n"
-                "请修改 experiment.name，"
-                "不要覆盖已有训练结果。"
+                "请修改 experiment.name，不要覆盖已有训练结果；"
+                "或加 --force 清空后重跑。"
             )
 
 
@@ -313,6 +352,8 @@ def validate_observation_checkpoint(
 def preflight(
     config: MWMTrainingConfig,
     stages: list[str],
+    *,
+    force: bool = False,
 ) -> None:
 
     # 当前 MSP 数据集必须具有 manifest.json。
@@ -330,13 +371,15 @@ def preflight(
     if "observation" in stages:
 
         validate_output_dir(
-            config.observation_dir
+            config.observation_dir,
+            force=force,
         )
 
     if "dynamics" in stages:
 
         validate_output_dir(
-            config.dynamics_dir
+            config.dynamics_dir,
+            force=force,
         )
 
     # 如果只执行动力学训练，
@@ -410,19 +453,29 @@ def run_stage(
         else config.dynamics_dir
     )
 
-    for filename in (
+    required = (
         "best.pt",
         "config.json",
         "history.json",
         "evaluation.json",
         "splits.json",
-    ):
-
-        if not (directory / filename).is_file():
-
-            raise RuntimeError(
-                f"训练产物缺失: {directory / filename}"
+    )
+    missing = [
+        name for name in required if not (directory / name).is_file()
+    ]
+    if missing:
+        hint = ""
+        if "evaluation.json" in missing and (directory / "history.json").is_file():
+            hint = (
+                "\nevaluation.json 只在 Observation/Dynamics 完整跑完并做完测试评估后写入。"
+                "\n若只看到前几轮 Epoch 就退出，通常是训练被中断、子进程崩溃，或输出目录残留了半成品。"
+                f"\n请删除半成品目录后再重跑: {directory}"
             )
+        raise RuntimeError(
+            "训练产物缺失: "
+            + ", ".join(str(directory / name) for name in missing)
+            + hint
+        )
 
     print(
         f"\nStage completed: {stage}",
@@ -439,9 +492,10 @@ def train(
     stages: list[str],
     source_config: Path,
     benchmark: bool = False,
+    force: bool = False,
 ) -> None:
 
-    preflight(config, stages)
+    preflight(config, stages, force=force)
 
     experiment_dir = config.experiment_dir
 
@@ -458,6 +512,15 @@ def train(
     )
 
     record_dir = experiment_dir / invocation
+
+    if record_dir.exists():
+        if force:
+            clear_output_dir(record_dir)
+        else:
+            raise RuntimeError(
+                f"实验记录目录已存在: {record_dir}\n"
+                "请修改 experiment.name，或加 --force 清空后重跑。"
+            )
 
     record_dir.mkdir(
         parents=True,
@@ -518,7 +581,14 @@ def train(
                 output = config.runtime.output_root / "benchmarks" / f"{directory.name}-val.json"
                 output.parent.mkdir(parents=True, exist_ok=True)
                 if output.exists():
-                    raise RuntimeError(f"Benchmark already exists: {output}")
+                    if force:
+                        print(f"[force] removing {output}", flush=True)
+                        output.unlink()
+                    else:
+                        raise RuntimeError(
+                            f"Benchmark already exists: {output}\n"
+                            "加 --force 可覆盖同名 benchmark。"
+                        )
                 command = [sys.executable, "-u", str(PROJECT_ROOT / f"scripts/benchmark_{stage}.py"), "--run", str(directory), "--data", str(config.data.path), "--split", "val", "--out", str(output)]
                 print("\nBENCHMARK:", shlex.join(command), flush=True)
                 env = os.environ.copy()
@@ -747,7 +817,16 @@ def main() -> None:
         help="诊断临床训练数据分布，不执行训练",
     )
 
-    parser.add_argument("--benchmark", action="store_true", help="Run independent validation benchmarks after training")
+    parser.add_argument(
+        "--benchmark",
+        action="store_true",
+        help="Run independent validation benchmarks after training",
+    )
+    parser.add_argument(
+        "--force",
+        action="store_true",
+        help="清空同名 mwm-o/mwm-d/experiments/benchmark 产物后重跑（仅限 artifacts/ 内）",
+    )
     args = parser.parse_args()
 
     # 所有配置中的相对路径统一以项目根目录为准。
@@ -804,6 +883,7 @@ def main() -> None:
         stages,
         source_config,
         benchmark=args.benchmark,
+        force=args.force,
     )
 
 

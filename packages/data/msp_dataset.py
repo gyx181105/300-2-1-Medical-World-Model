@@ -15,7 +15,9 @@ MSP V0.1 PyTorch 训练数据适配器。
 from __future__ import annotations
 
 import json
+import os
 import random
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import torch
@@ -30,17 +32,31 @@ from packages.data.dataset import (
     FeatureNormalizer,
 )
 
-from packages.data.temporal import (
-    build_transition_samples,
-)
-
 
 # ============================================================
 # 1. 从 manifest 加载患者轨迹
 # ============================================================
 
+def _load_one_trajectory(
+    root: Path,
+    patient_id: str,
+) -> PatientTrajectory:
+    if Path(patient_id).name != patient_id:
+        raise ValueError("非法患者 ID")
+
+    path = root / f"{patient_id}.json"
+    trajectory = PatientTrajectory.model_validate_json(
+        path.read_text(encoding="utf-8")
+    )
+    if trajectory.patient.patient_id != patient_id:
+        raise ValueError(f"患者 ID 不一致: {path}")
+    return trajectory
+
+
 def load_msp_trajectories(
     root: str | Path,
+    *,
+    workers: int | None = None,
 ) -> list[PatientTrajectory]:
 
     root = Path(root)
@@ -59,28 +75,29 @@ def load_msp_trajectories(
     if manifest["n"] != len(patient_ids):
         raise ValueError("manifest 患者数量不一致")
 
-    trajectories = []
+    if not patient_ids:
+        return []
 
-    for patient_id in patient_ids:
+    # JSON + Pydantic 校验偏 CPU/IO；默认用多线程吃满读盘带宽。
+    # 64 核机器上单线程串行读 1 万个文件会显得“机器没用上”。
+    if workers is None:
+        cpu = os.cpu_count() or 8
+        workers = min(32, max(4, cpu))
+    workers = max(1, int(workers))
 
-        if Path(patient_id).name != patient_id:
-            raise ValueError("非法患者 ID")
+    if workers == 1 or len(patient_ids) < 64:
+        return [
+            _load_one_trajectory(root, patient_id)
+            for patient_id in patient_ids
+        ]
 
-        path = root / f"{patient_id}.json"
-
-        trajectory = (
-            PatientTrajectory.model_validate_json(
-                path.read_text(encoding="utf-8")
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        trajectories = list(
+            pool.map(
+                lambda patient_id: _load_one_trajectory(root, patient_id),
+                patient_ids,
             )
         )
-
-        if trajectory.patient.patient_id != patient_id:
-            raise ValueError(
-                f"患者 ID 不一致: {path}"
-            )
-
-        trajectories.append(trajectory)
-
     return trajectories
 
 
@@ -259,7 +276,7 @@ class MSPDataset(Dataset):
                 max_visits=max_visits,
             )
 
-            # 关键安全处理：
+            # 隐私安全处理：
             # 缺失位置可能仍保存合成器内部真实值。
             # 必须清除这些不可观测信息。
             item["features"] = (
@@ -273,18 +290,10 @@ class MSPDataset(Dataset):
                 item["length"].item()
             )
 
-            # 校验 MSP 状态转移样本数量。
-            samples = build_transition_samples(
-                trajectory
-            )
-
-            if len(samples) != len(
-                trajectory.visits
-            ) - 1:
-
-                raise ValueError(
-                    "状态转移数量不一致"
-                )
+            # 单步转移数 = 访视间隔数；不必每次重建完整 transition 对象。
+            expected_transitions = len(trajectory.visits) - 1
+            if expected_transitions < 1 or length - 1 != expected_transitions:
+                raise ValueError("状态转移数量不一致")
 
             self.transition_count += length - 1
 

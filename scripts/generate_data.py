@@ -64,7 +64,7 @@ def main() -> None:
         encoding="utf-8",
     )
     temporary.replace(args.out / "manifest.json")
-    print(f"wrote {len(trajs)} trajectories → {args.out}")
+    print(f"wrote {len(manifest)} trajectories → {args.out}")
 
 
 if __name__ == "__main__":

@@ -177,6 +177,7 @@ def build_command(
                 / "scripts/train_observation.py"
             ),
             *build_observation_args(config),
+            "--explain",
         ]
 
     if stage == "dynamics":
@@ -188,6 +189,7 @@ def build_command(
                 / "scripts/train_dynamics.py"
             ),
             *build_dynamics_args(config),
+            "--explain",
         ]
 
     raise ValueError(
@@ -285,6 +287,11 @@ def validate_observation_checkpoint(
         raise ValueError(
             "观测模型 Decoder 与实验配置不一致"
         )
+
+    if encoder == "transformer":
+        for key in ("num_heads", "num_layers", "ffn_dim"):
+            if saved["encoder_config"].get(key) != getattr(config.model.encoder, key):
+                raise ValueError(f"Transformer checkpoint mismatch: {key}")
 
     # 检查配置中的观测训练参数是否一致。
     expected = {
@@ -431,6 +438,7 @@ def train(
     config: MWMTrainingConfig,
     stages: list[str],
     source_config: Path,
+    benchmark: bool = False,
 ) -> None:
 
     preflight(config, stages)
@@ -502,6 +510,23 @@ def train(
 
             save_json(status_path, status)
 
+        if benchmark:
+            for stage in stages:
+                status["current_stage"] = f"benchmark_{stage}"
+                save_json(status_path, status)
+                directory = config.observation_dir if stage == "observation" else config.dynamics_dir
+                output = config.runtime.output_root / "benchmarks" / f"{directory.name}-val.json"
+                output.parent.mkdir(parents=True, exist_ok=True)
+                if output.exists():
+                    raise RuntimeError(f"Benchmark already exists: {output}")
+                command = [sys.executable, "-u", str(PROJECT_ROOT / f"scripts/benchmark_{stage}.py"), "--run", str(directory), "--data", str(config.data.path), "--split", "val", "--out", str(output)]
+                print("\nBENCHMARK:", shlex.join(command), flush=True)
+                env = os.environ.copy()
+                env["PYTHONPATH"] = str(PROJECT_ROOT) + os.pathsep + env.get("PYTHONPATH", "")
+                subprocess.run(command, cwd=PROJECT_ROOT, env=env, check=True)
+                status["completed_stages"].append(f"benchmark_{stage}")
+                save_json(status_path, status)
+        status["current_stage"] = None
         status["status"] = "completed"
 
     except KeyboardInterrupt:
@@ -722,6 +747,7 @@ def main() -> None:
         help="诊断临床训练数据分布，不执行训练",
     )
 
+    parser.add_argument("--benchmark", action="store_true", help="Run independent validation benchmarks after training")
     args = parser.parse_args()
 
     # 所有配置中的相对路径统一以项目根目录为准。
@@ -777,6 +803,7 @@ def main() -> None:
         config,
         stages,
         source_config,
+        benchmark=args.benchmark,
     )
 
 

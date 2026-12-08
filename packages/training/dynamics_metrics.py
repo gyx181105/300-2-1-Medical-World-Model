@@ -47,31 +47,34 @@ def evaluate_dynamics(
         CLINICAL_FEATURE_KEYS
     )
 
-    clinical_squared = torch.zeros(
-        feature_dim,
-        dtype=torch.float64,
-    )
-
-    clinical_absolute = torch.zeros_like(
-        clinical_squared
-    )
-
-    clinical_raw_squared = torch.zeros_like(
-        clinical_squared
-    )
-
-    clinical_baseline = torch.zeros_like(
-        clinical_squared
-    )
-
-    clinical_count = torch.zeros_like(
-        clinical_squared
-    )
-
-    raw_baseline_absolute = torch.zeros_like(clinical_squared)
-    raw_bias = torch.zeros_like(clinical_squared)
-    target_mean = torch.zeros_like(clinical_squared)
-    target_m2 = torch.zeros_like(clinical_squared)
+    clinical = {}
+    for horizon in statistics:
+        clinical_squared = torch.zeros(
+            feature_dim,
+            dtype=torch.float64,
+        )
+    
+        clinical_absolute = torch.zeros_like(
+            clinical_squared
+        )
+    
+        clinical_raw_squared = torch.zeros_like(
+            clinical_squared
+        )
+    
+        clinical_baseline = torch.zeros_like(
+            clinical_squared
+        )
+    
+        clinical_count = torch.zeros_like(
+            clinical_squared
+        )
+    
+        raw_baseline_absolute = torch.zeros_like(clinical_squared)
+        raw_bias = torch.zeros_like(clinical_squared)
+        target_mean = torch.zeros_like(clinical_squared)
+        target_m2 = torch.zeros_like(clinical_squared)
+        clinical[horizon] = (clinical_squared, clinical_absolute, clinical_raw_squared, clinical_baseline, clinical_count, raw_baseline_absolute, raw_bias, target_mean, target_m2)
 
     for batch in loader:
 
@@ -141,9 +144,7 @@ def evaluate_dynamics(
 
             stat["count"] += count
 
-            # 临床空间先评估单步预测。
-            if horizon != 1:
-                continue
+            (clinical_squared, clinical_absolute, clinical_raw_squared, clinical_baseline, clinical_count, raw_baseline_absolute, raw_bias, target_mean, target_m2) = clinical[horizon]
 
             decoded = model.observation.reconstructor(
                 output["prediction"]
@@ -157,11 +158,11 @@ def evaluate_dynamics(
 
             clinical_target = batch[
                 "features"
-            ][:, 1:].cpu()
+            ][:, horizon:].cpu()
 
             observed = (
                 valid.unsqueeze(-1)
-                & ~batch["missing"][:, 1:]
+                & ~batch["missing"][:, horizon:]
             ).cpu()
 
             difference = (
@@ -272,52 +273,57 @@ def evaluate_dynamics(
     if not rollout:
         raise RuntimeError("没有有效评估样本")
 
-    per_feature = {}
-
-    for index, key in enumerate(
-        CLINICAL_FEATURE_KEYS
-    ):
-
-        count = int(
-            clinical_count[index].item()
-        )
-
-        per_feature[key] = {
-            "count": count,
-            "baseline_mae": raw_baseline_absolute[index].item() / count if count else None,
-            "mae_improvement": 1 - clinical_absolute[index].item() / raw_baseline_absolute[index].item() if count and raw_baseline_absolute[index].item() > 0 else None,
-            "bias": raw_bias[index].item() / count if count else None,
-            "r2": 1 - clinical_raw_squared[index].item() / target_m2[index].item() if count > 1 and target_m2[index].item() > 0 else None,
-            "normalized_rmse": (
-                math.sqrt(
-                    clinical_squared[index].item()
+    per_horizon_feature = {}
+    for horizon in statistics:
+        (clinical_squared, clinical_absolute, clinical_raw_squared, clinical_baseline, clinical_count, raw_baseline_absolute, raw_bias, target_mean, target_m2) = clinical[horizon]
+        per_feature = {}
+    
+        for index, key in enumerate(
+            CLINICAL_FEATURE_KEYS
+        ):
+    
+            count = int(
+                clinical_count[index].item()
+            )
+    
+            per_feature[key] = {
+                "count": count,
+                "baseline_mae": raw_baseline_absolute[index].item() / count if count else None,
+                "mae_improvement": 1 - clinical_absolute[index].item() / raw_baseline_absolute[index].item() if count and raw_baseline_absolute[index].item() > 0 else None,
+                "bias": raw_bias[index].item() / count if count else None,
+                "r2": 1 - clinical_raw_squared[index].item() / target_m2[index].item() if count > 1 and target_m2[index].item() > 0 else None,
+                "normalized_rmse": (
+                    math.sqrt(
+                        clinical_squared[index].item()
+                        / count
+                    )
+                    if count else None
+                ),
+                "baseline_rmse": (
+                    math.sqrt(
+                        clinical_baseline[index].item()
+                        / count
+                    )
+                    if count else None
+                ),
+                "mae": (
+                    clinical_absolute[index].item()
                     / count
-                )
-                if count else None
-            ),
-            "baseline_rmse": (
-                math.sqrt(
-                    clinical_baseline[index].item()
-                    / count
-                )
-                if count else None
-            ),
-            "mae": (
-                clinical_absolute[index].item()
-                / count
-                if count else None
-            ),
-            "rmse": (
-                math.sqrt(
-                    clinical_raw_squared[index].item()
-                    / count
-                )
-                if count else None
-            ),
-        }
+                    if count else None
+                ),
+                "rmse": (
+                    math.sqrt(
+                        clinical_raw_squared[index].item()
+                        / count
+                    )
+                    if count else None
+                ),
+            }
+        per_horizon_feature[str(horizon)] = per_feature
 
     return {
         **rollout[0],
         "rollout": rollout,
-        "per_feature": per_feature,
+        "per_feature": per_horizon_feature["1"],
+        "per_horizon_feature": per_horizon_feature,
     }

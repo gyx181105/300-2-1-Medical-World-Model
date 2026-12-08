@@ -84,7 +84,12 @@ class EncoderConfig(StrictConfig):
         "gru",
         "lstm",
         "mlp",
+        "transformer",
     ] = "gru"
+
+    num_heads: int = Field(default=4, ge=1)
+    num_layers: int = Field(default=2, ge=1)
+    ffn_dim: int = Field(default=256, ge=1)
 
 
 class DecoderConfig(StrictConfig):
@@ -341,7 +346,7 @@ def build_observation_args(
 
     training = config.observation
 
-    return [
+    args = [
         "--data",
         str(config.data.path),
 
@@ -375,6 +380,12 @@ def build_observation_args(
         "--device",
         config.runtime.device,
     ]
+    if config.model.encoder.type == "transformer":
+        encoder = config.model.encoder
+        if 128 % encoder.num_heads:
+            raise ValueError("128 must be divisible by num_heads")
+        args.extend(["--num-heads", str(encoder.num_heads), "--num-layers", str(encoder.num_layers), "--ffn-dim", str(encoder.ffn_dim)])
+    return args
 
 
 # ============================================================

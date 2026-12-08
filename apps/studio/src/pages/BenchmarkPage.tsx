@@ -111,6 +111,7 @@ function IndependentBenchmark(){
 }
 
 export default function BenchmarkPage() {
+  const [reportId,setReportId]=useState("")
   const [tab,setTab]=useState<"jobs"|"observation"|"dynamics"|"independent"|"probability"|"experiments"|"robustness">("dynamics")
   const runs = useQuery({queryKey:["benchmark-runs"],queryFn:fetchRuns,refetchInterval:10000})
   const available = (runs.data ?? []).filter(r=>r.model==="MWM-P" && r.status==="completed")
@@ -130,10 +131,10 @@ export default function BenchmarkPage() {
   const features = [...new Set(models.flatMap(m=>Object.keys(m.features)))]
   return <div className="space-y-5">
     <header><h1 className="text-2xl font-semibold tracking-tight">Benchmark Center</h1><p className="text-xs text-muted-foreground mt-1">MWM · Experiment comparison · Research only</p></header>
-    <div className="flex flex-wrap gap-2 border-b border-border pb-2">{(["jobs","dynamics","observation","independent","probability","robustness","experiments"] as const).map(t=><button key={t} onClick={()=>setTab(t)} className={"px-3 py-2 text-sm rounded-md "+(tab===t?"bg-muted font-semibold":"text-muted-foreground")}>{t==="jobs"?"Run Benchmark":t==="dynamics"?"Dynamics":t==="observation"?"Observation":t==="independent"?"Independent":t==="probability"?"Probability":t==="robustness"?"Robustness Lab":"Model Comparison"}</button>)}</div>
-    {tab==="jobs"&&<BenchmarkJobs/>}
-    {tab==="dynamics"&&<DynamicsBenchmark/>}
-    {tab==="observation"&&<ObservationBenchmark/>}
+    <div className="flex flex-wrap gap-2 border-b border-border pb-2">{(["jobs","dynamics","observation","independent","probability","robustness","experiments"] as const).map(t=><button key={t} onClick={()=>{setReportId("");setTab(t)}} className={"px-3 py-2 text-sm rounded-md "+(tab===t?"bg-muted font-semibold":"text-muted-foreground")}>{t==="jobs"?"Run Benchmark":t==="dynamics"?"Dynamics":t==="observation"?"Observation":t==="independent"?"Independent":t==="probability"?"Probability":t==="robustness"?"Robustness Lab":"Model Comparison"}</button>)}</div>
+    {tab==="jobs"&&<BenchmarkJobs onReport={(stage,id)=>{setReportId(id);setTab(stage)}}/>}
+    {tab==="dynamics"&&<DynamicsBenchmark key={reportId} initialReport={reportId}/>}
+    {tab==="observation"&&<ObservationBenchmark key={reportId} initialReport={reportId}/>}
     {tab==="independent"&&<IndependentBenchmark/>}
     {tab==="probability"&&<ProbabilityBenchmark/>}
     {tab==="robustness"&&<RobustnessLab/>}

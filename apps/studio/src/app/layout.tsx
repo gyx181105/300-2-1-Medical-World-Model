@@ -6,6 +6,7 @@ import {
   LayoutDashboard,
   ChartNoAxesCombined,
   Menu,
+  Users,
   Workflow,
 } from "lucide-react"
 
@@ -20,6 +21,11 @@ const navigation = [
         name: "Overview",
         path: "/",
         icon: LayoutDashboard,
+      },
+      {
+        name: "Patient Course",
+        path: "/patients",
+        icon: Users,
       },
     ],
   },

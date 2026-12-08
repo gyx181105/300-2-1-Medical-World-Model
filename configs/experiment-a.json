@@ -1,19 +1,21 @@
-
 {
       "experiment": {
-        "name": "baseline-002",
+        "name": "exp-a",
         "seed": 42,
         "research_only": true
       },
       "data": {
-        "path": "artifacts/msp-v01"
+        "path": "artifacts/msp-v02"
       },
       "model": {
         "encoder": {
           "type": "gru"
         },
         "dynamics": {
-          "type": "residual"
+          "type": "residual",
+          "gate": "exponential",
+          "tau_days": 30.0,
+          "step_days": 30.0
         },
         "decoder": {
           "type": "mlp"
@@ -42,4 +44,3 @@
         "output_root": "artifacts"
       }
     }
-    

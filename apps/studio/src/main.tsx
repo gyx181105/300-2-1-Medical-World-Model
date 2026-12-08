@@ -20,6 +20,7 @@ import TrainingPage from "./pages/TrainingPage"
 import SimulationPage from "./pages/SimulationPage"
 import BenchmarkPage from "./pages/BenchmarkPage"
 import AlgorithmLab from "./pages/AlgorithmLab"
+import PatientCoursePage from "./pages/PatientCoursePage"
 
 import "./global.css"
 
@@ -42,6 +43,7 @@ createRoot(
           <Routes>
             <Route element={<Layout />}>
               <Route index element={<OverviewPage />} />
+              <Route path="/patients" element={<PatientCoursePage />} />
               <Route path="/training" element={<TrainingPage />} />
               <Route
                 path="/evaluation"

@@ -266,7 +266,17 @@ def run_batch(ids):
                     break
                 if not any(j["status"] in ("running", "stopping") for j in active):
                     try:
-                        start_benchmark(job)
+                        if job.get("comparison_id"):
+                            from packages.training.benchmark_provenance import dataset_sha256
+                            c = job["config"]
+                            if job.get("depends_on") and load(job["depends_on"])["status"] != "completed":
+                                raise RuntimeError("Training did not complete")
+                            if dataset_sha256(source(c["data"])) != job["comparison_dataset_sha256"]:
+                                raise RuntimeError("Comparison dataset changed")
+                            obs = c.get("observation") or job["comparison_observation"]
+                            if fingerprint(source(obs) / "best.pt") != job["comparison_observation_sha256"]:
+                                raise RuntimeError("Comparison observation changed")
+                        launch_job(job)
                     except Exception as exc:
                         job["status"] = "failed"
                         job["finished_at"] = now()
@@ -356,42 +366,47 @@ def start(job_id: str):
             raise HTTPException(409, "Only new jobs can start")
         if any(j["status"] in ("running", "stopping", "unknown", "queued") for j in all_jobs()["jobs"]):
             raise HTTPException(409, "Another job is active or requires manual recovery")
-        if job.get("kind") == "benchmark":
-            return start_benchmark(job)
-        c = JobConfig(**job["config"])
-        data = source(c.data)
-        out = ARTIFACTS_DIR / job_id
-        if out.exists():
-            raise HTTPException(409, "Output already exists")
-        script = "train_observation.py" if c.stage == "observation" else "train_dynamics.py"
-        cmd = [sys.executable, "-u", str(PROJECT_ROOT / "scripts" / script),
-               "--data", str(data), "--out", str(out)]
-        common = {"epochs", "batch_size", "lr", "patience", "device"}
-        if c.stage == "observation":
-            keys = common | {"encoder", "decoder", "mask_ratio"}
-        else:
-            obs = source(c.observation)
-            cmd.extend(["--observation", str(obs)])
-            job["source_sha256"] = fingerprint(obs / "best.pt")
-            keys = common | {"algorithm", "gate", "tau_days", "step_days",
-                             "time_weight", "clinical_weight", "rollout_steps"}
-        for key, value in c.model_dump(include=keys).items():
-            cmd.extend(["--" + ("dynamics" if key == "algorithm" else key.replace("_", "-")), str(value)])
-        env = dict(os.environ, PYTHONPATH=str(PROJECT_ROOT))
-        job["status"] = "running"
+        return launch_job(job)
+
+
+def launch_job(job):
+    job_id = job['id']
+    if job.get("kind") == "benchmark":
+        return start_benchmark(job)
+    c = JobConfig(**job["config"])
+    data = source(c.data)
+    out = ARTIFACTS_DIR / job_id
+    if out.exists():
+        raise HTTPException(409, "Output already exists")
+    script = "train_observation.py" if c.stage == "observation" else "train_dynamics.py"
+    cmd = [sys.executable, "-u", str(PROJECT_ROOT / "scripts" / script),
+           "--data", str(data), "--out", str(out)]
+    common = {"epochs", "batch_size", "lr", "patience", "device"}
+    if c.stage == "observation":
+        keys = common | {"encoder", "decoder", "mask_ratio"}
+    else:
+        obs = source(c.observation)
+        cmd.extend(["--observation", str(obs)])
+        job["source_sha256"] = fingerprint(obs / "best.pt")
+        keys = common | {"algorithm", "gate", "tau_days", "step_days",
+                         "time_weight", "clinical_weight", "rollout_steps"}
+    for key, value in c.model_dump(include=keys).items():
+        cmd.extend(["--" + ("dynamics" if key == "algorithm" else key.replace("_", "-")), str(value)])
+    env = dict(os.environ, PYTHONPATH=str(PROJECT_ROOT))
+    job["status"] = "running"
+    save(job)
+    try:
+        with (ROOT / (job_id + ".log")).open("xb") as log:
+            proc = subprocess.Popen(cmd, cwd=PROJECT_ROOT, env=env, stdout=log,
+                                    stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
+    except OSError as exc:
+        job["status"] = "failed"
         save(job)
-        try:
-            with (ROOT / (job_id + ".log")).open("xb") as log:
-                proc = subprocess.Popen(cmd, cwd=PROJECT_ROOT, env=env, stdout=log,
-                                        stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
-        except OSError as exc:
-            job["status"] = "failed"
-            save(job)
-            raise HTTPException(500, "Unable to start training") from exc
-        PROCESSES[job_id] = proc
-        job["status"] = "running"
-        save(job)
-        return job
+        raise HTTPException(500, "Unable to start training") from exc
+    PROCESSES[job_id] = proc
+    job["status"] = "running"
+    save(job)
+    return job
 
 
 @router.post("/{job_id}/stop")
@@ -424,7 +439,7 @@ def delete(job_id: str):
     """Remove a finished queue record, log, and local artifact directory."""
     with LOCK:
         job = load(job_id)
-        if job["status"] in ("running", "stopping", "unknown"):
+        if job["status"] in ("running", "stopping", "unknown", "queued") or job.get("comparison_id"):
             raise HTTPException(409, "Stop or recover the job before deleting")
         if job.get("kind") == "benchmark":
             raise HTTPException(409, "Benchmark records are retained")
@@ -442,3 +457,47 @@ def delete(job_id: str):
         except OSError as exc:
             raise HTTPException(500, "Unable to delete job files") from exc
         return {"id": job_id, "deleted": True}
+
+
+class ComparisonConfig(JobConfig):
+    stage: Literal["dynamics"] = "dynamics"
+    algorithms: list[Literal["mlp", "residual", "time_gated_residual", "neural_ode"]] = Field(min_length=2, max_length=4)
+
+
+@router.post("/comparison/create")
+def create_comparison(config: ComparisonConfig):
+    from packages.training.benchmark_provenance import dataset_sha256
+    with LOCK:
+        if any(j["status"] in ("running", "stopping", "unknown", "queued") for j in all_jobs()["jobs"]):
+            raise HTTPException(409, "Another job is active or queued")
+        if len(set(config.algorithms)) != len(config.algorithms):
+            raise HTTPException(400, "Duplicate algorithms")
+        data = source(config.data)
+        obs = source(config.observation)
+        data_hash = dataset_sha256(data)
+        obs_hash = fingerprint(obs / "best.pt")
+        group = uuid.uuid4().hex
+        records = []
+        for algorithm in config.algorithms:
+            c = JobConfig(**{**config.model_dump(exclude={"algorithms"}), "algorithm": algorithm})
+            job = create(c)
+            job.update(status="queued", comparison_id=group, comparison_dataset_sha256=data_hash,
+                       comparison_observation_sha256=obs_hash)
+            save(job)
+            records.append(job)
+            evaluation = {"id": "benchmark-job-" + uuid.uuid4().hex, "kind": "benchmark",
+                          "status": "queued", "created_at": now(), "comparison_id": group,
+                          "depends_on": job["id"], "comparison_dataset_sha256": data_hash,
+                          "comparison_observation_sha256": obs_hash,
+                          "comparison_observation": config.observation,
+                          "config": BenchmarkConfig(stage="dynamics", run=job["id"], data=config.data,
+                                                    split="val", device=config.device).model_dump()}
+            save(evaluation)
+            records.append(evaluation)
+        threading.Thread(target=run_batch, args=([j["id"] for j in records],), daemon=True).start()
+        return {"comparison_id": group, "jobs": records}
+
+
+@router.get("/comparison/jobs")
+def comparison_jobs():
+    return {"jobs": [j for j in all_jobs()["jobs"] if j.get("comparison_id")]}

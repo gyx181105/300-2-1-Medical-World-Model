@@ -16,6 +16,7 @@ import argparse
 import json
 import math
 import random
+import time
 
 from pathlib import Path
 
@@ -186,7 +187,11 @@ def main():
     parser.add_argument('--time-weight', type=float, default=0.0)
     parser.add_argument('--step-days', type=float, default=30.0)
     parser.add_argument('--clinical-weight', type=float, default=0.0)
+    parser.add_argument("--explain", action="store_true", help="打印每轮训练的详细执行过程")
     args = parser.parse_args()
+    started = time.perf_counter()
+    print("[01 初始化] MWM-D：加载并冻结 Observation，仅优化 Dynamics", flush=True)
+    print(f"  数据={args.data} | 输出={args.out} | epochs={args.epochs} | batch={args.batch_size} | lr={args.lr}", flush=True)
     if not math.isfinite(args.clinical_weight) or args.clinical_weight < 0:
         parser.error('clinical-weight must be finite and nonnegative')
     if not math.isfinite(args.time_weight) or args.time_weight < 0:
@@ -247,6 +252,7 @@ def main():
     # 1. 数据集及标准化参数校验
     # ==================================================
 
+    print('[02 数据准备] 校验数据指纹、划分患者、构建标准化与 DataLoader', flush=True)
     training_data_hash = dataset_sha256(args.data)
     bundle = create_msp_loaders(
         args.data,
@@ -302,6 +308,7 @@ def main():
     # 2. 加载模型
     # ==================================================
 
+    print("[03 模型构建] 数据划分及标准化校验通过；加载冻结 Encoder/Decoder，构建 Dynamics", flush=True)
     model = DynamicsModel.from_checkpoint(
         checkpoint_path,
         hidden_dim=128,
@@ -309,6 +316,7 @@ def main():
         dynamics_config=algorithm,
     ).to(device)
 
+    print('[04 优化器] AdamW；仅更新优化器所包含的参数', flush=True)
     optimizer = torch.optim.AdamW(
         model.dynamics.parameters(),
         lr=args.lr,
@@ -389,6 +397,8 @@ def main():
     # 3. 训练与早停
     # ==================================================
 
+    print("[05 训练循环] 前向计算 → 损失 → 反向传播 → 参数更新 → 验证 → 保存最优权重", flush=True)
+    print(f"  数据划分: { {k: len(v) for k,v in bundle['datasets'].items()} } | batches/epoch={len(loaders['train'])}", flush=True)
     best_val = float("inf")
 
     best_epoch = 0
@@ -402,6 +412,9 @@ def main():
         args.epochs + 1,
     ):
 
+        epoch_started = time.perf_counter()
+        if args.explain:
+            print(f"[Epoch {epoch}/{args.epochs}] TRAIN: 冻结编码 → 多步状态推演 → 损失 → 更新 Dynamics", flush=True)
         train_loss, supervised_loss, temporal_loss, clinical_loss = train_epoch(
             model,
             loaders["train"],
@@ -411,6 +424,8 @@ def main():
             args.clinical_weight,
         )
 
+        if args.explain:
+            print("  VALIDATE: 独立验证集，不更新参数", flush=True)
         val = evaluate_dynamics(
             model,
             loaders["val"],
@@ -446,6 +461,9 @@ def main():
 
         improved = val_loss < best_val
 
+        if args.explain:
+            print(f"  LOSS: supervised={supervised_loss:.6f}, clinical={clinical_loss:.6f} (weight={args.clinical_weight}), temporal={temporal_loss:.6f} (weight={args.time_weight})", flush=True)
+            print(f"  VAL: latent={val_latent_loss:.6f}, clinical={val_clinical_loss:.6f}, latent baseline={val_baseline:.6f}", flush=True)
         if improved:
 
             best_val = val_loss
@@ -496,6 +514,7 @@ def main():
             f"{'*' if improved else ''}"
         )
 
+        print(f"  Best epoch={best_epoch} | best val={best_val:.6f} | patience={stale}/{args.patience} | elapsed={time.perf_counter()-epoch_started:.2f}s" + (" | saved best.pt" if improved else ""), flush=True)
         if stale >= args.patience:
 
             print(
@@ -508,6 +527,7 @@ def main():
     # 4. 独立测试集评估
     # ==================================================
 
+    print("[06 最优模型] 恢复验证集最优 checkpoint", flush=True)
     best = torch.load(
         args.out / "best.pt",
         map_location="cpu",
@@ -520,6 +540,7 @@ def main():
 
     model.to(device)
 
+    print("[07 测试评价] 测试集不参与训练或权重选择；评价多步预测及临床指标", flush=True)
     test = evaluate_dynamics(
         model,
         loaders["test"],
@@ -615,6 +636,7 @@ def main():
             f"MAE={metrics['mae']:.4f}"
         )
 
+    print(f"[08 完成] 总耗时 {time.perf_counter()-started:.2f}s | history.json / best.pt / evaluation.json", flush=True)
     print("\nArtifacts:", args.out)
 
 

@@ -313,8 +313,15 @@ def create_batch(config: BenchmarkBatch):
 def metrics(job_id: str):
     with LOCK:
         job = load(job_id)
-        out = ARTIFACTS_DIR / job_id
         result = {"job": job, "history": [], "report": None}
+        if job.get("kind") == "benchmark":
+            try:
+                path = ARTIFACTS_DIR / "benchmarks" / (report_id(job) + ".json")
+                result["report"] = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                pass
+            return result
+        out = ARTIFACTS_DIR / job_id
         for key, filename in (("history", "history.json"), ("report", "evaluation.json")):
             try:
                 result[key] = json.loads((out / filename).read_text())

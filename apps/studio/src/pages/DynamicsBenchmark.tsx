@@ -7,7 +7,7 @@ type Temporal = {zero_time_mse:number; origins:number; substeps:number; scenario
 type Run = { split?:string; provenance?:Record<string,unknown>; id:string; protocol_id:string; algorithm:{type:string}; config:Record<string,unknown>; history:Row[]; report:{best_epoch:number; test:{time_consistency?:Temporal; rollout:Row[]; per_feature:Record<string,Row>; per_horizon_feature?:Record<string,Record<string,Row>>}} }
 const fmt=(v:unknown)=>typeof v==="number"&&Number.isFinite(v)?v.toPrecision(5):"—"
 const colors=["#dc2626","#64748b","#0d9488","#2563eb","#9333ea"]
-export default function DynamicsBenchmark(){
+export default function DynamicsBenchmark({initialReport=""}:{initialReport?:string}){
   const [source,setSource]=useState("independent")
   const q=useQuery({queryKey:["dynamics-benchmark",source],queryFn:async()=>{
     const res=await fetch("/api/v1/training/runs/"+(source==="independent"?"benchmark/dynamics":"algorithms/dynamics"),{cache:"no-store"})
@@ -15,13 +15,14 @@ export default function DynamicsBenchmark(){
     return (await res.json() as {runs:Run[]}).runs
   },refetchInterval:10000})
   const [group,setGroup]=useState("")
-  const [selection,setSelection]=useState<string[]|null>(null)
+  const [selection,setSelection]=useState<string[]|null>(initialReport?[initialReport]:null)
   const [metric,setMetric]=useState("val_latent_loss")
   const [horizon,setHorizon]=useState("1")
   const [heatRun,setHeatRun]=useState("")
   const all=q.data??[]
   const groups=[...new Set(all.map(r=>r.protocol_id))]
-  const active=groups.includes(group)?group:groups[0]
+  const target=all.find(r=>r.id===initialReport)
+  const active=groups.includes(group)?group:(target?.protocol_id??groups[0])
   const available=all.filter(r=>r.protocol_id===active)
   const runs=available.filter(r=>(selection??available.slice(0,5).map(v=>v.id)).includes(r.id))
   const epochs=[...new Set(runs.flatMap(r=>r.history.map(v=>Number(v.epoch))))].sort((a,b)=>a-b)
@@ -39,6 +40,7 @@ export default function DynamicsBenchmark(){
     <section className="panel p-4 space-y-3"><h2 className="text-lg font-semibold">Dynamics Benchmark</h2>
       <p className="text-xs muted">{source==="independent"?"Research only · Groups use evaluation content fingerprints and separate validation/test splits. Historical training data identity is not proven.":"Research only · Training reports use recorded paths and splits, not verified content hashes."} No automatic ranking.</p>
       <select className="control" aria-label="Report source" value={source} onChange={e=>{setSource(e.target.value);setGroup("");setSelection(null)}}><option value="independent">Independent evaluation</option><option value="training">Training reports</option></select>
+      {initialReport&&!q.isPending&&!target&&<p role="alert">Requested report not found: {initialReport}</p>}
       {q.isPending&&<p>Loading…</p>}{q.error&&<p role="alert">{String(q.error)}</p>}
       {!q.isPending&&!all.length&&<p>No reports for this source. Run benchmark_dynamics.py or select training reports.</p>}
       {!!groups.length&&<select className="control" aria-label="Protocol group" value={active} onChange={e=>{setGroup(e.target.value);setSelection(null)}}>{groups.map(g=><option key={g} value={g}>{g.slice(0,12)} · {all.filter(r=>r.protocol_id===g).length} runs</option>)}</select>}

@@ -276,6 +276,36 @@ def dynamics_experiments():
     return {"runs": runs}
 
 
+@router.get("/benchmark/dynamics")
+def dynamics_benchmark_reports():
+    """Discover independent reports; never mix validation and test groups."""
+    root = ARTIFACTS_DIR / "benchmarks"
+    reports = []
+    if root.is_symlink():
+        return {"runs": reports}
+    for file in sorted(root.glob("*.json")):
+        if file.is_symlink() or not file.is_file():
+            continue
+        report = read_json(file)
+        if not isinstance(report, dict) or report.get("model") != "MWM-D":
+            continue
+        config, metrics = report.get("config"), report.get("metrics")
+        split = report.get("split")
+        if split not in ("val", "test") or not isinstance(config, dict) or not isinstance(metrics, dict):
+            continue
+        if not isinstance(metrics.get("rollout"), list) or not isinstance(metrics.get("per_feature"), dict):
+            continue
+        provenance = report.get("provenance") or {}
+        # Legacy reports cannot establish content equivalence; isolate them.
+        protocol = provenance.get("protocol_id") or ("unverified-" + file.stem)
+        reports.append({"id": file.stem, "protocol_id": split + ":" + protocol,
+                        "algorithm": config.get("algorithm", {"type": "mlp"}),
+                        "config": config, "history": [], "split": split,
+                        "report": {"best_epoch": report.get("best_epoch"), "test": metrics},
+                        "provenance": provenance})
+    return {"runs": reports}
+
+
 @router.get("/{run_id}")
 def get_run(run_id: str):
 

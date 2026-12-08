@@ -1,3 +1,4 @@
+import AlgorithmComparison from "../components/AlgorithmComparison"
 import StateEvolution from "../components/StateEvolution"
 import AlgorithmJobs from "../components/AlgorithmJobs"
 import { useState } from "react"
@@ -78,7 +79,7 @@ type Run = {
 const fmt = (v?: number) =>
   typeof v === "number" && Number.isFinite(v) ? v.toFixed(6) : "—"
 const colors = ["#dc2626", "#2563eb", "#0d9488", "#9333ea", "#d97706"]
-const tabs = ["train", "compare", "inspect"] as const
+const tabs = ["train", "batch", "compare", "inspect"] as const
 
 function shortRun(id: string) {
   return id.length > 18 ? id.slice(0, 8) + "…" + id.slice(-6) : id
@@ -177,7 +178,7 @@ export default function AlgorithmLab() {
                 : "text-muted-foreground hover:text-foreground")
             }
           >
-            {t === "train"
+            {t === "batch" ? "Algorithm Comparison" : t === "train"
               ? "Train"
               : t === "compare"
                 ? "Compare"
@@ -187,6 +188,8 @@ export default function AlgorithmLab() {
       </div>
 
       {tab === "train" ? <AlgorithmJobs onInspect={(runId) => { const run = all.find(r => r.id === runId); if (run) setProtocol(run.protocol_id); setStrict(false); setAlgorithm("all"); openInspect(runId); void query.refetch() }} /> : null}
+
+      {tab === "batch" ? <AlgorithmComparison/> : null}
 
       {tab === "compare" ? (
         <>

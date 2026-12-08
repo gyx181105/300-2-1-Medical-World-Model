@@ -1,0 +1,45 @@
+
+{
+      "experiment": {
+        "name": "baseline-v02-001",
+        "seed": 42,
+        "research_only": true
+      },
+      "data": {
+        "path": "artifacts/msp-v02"
+      },
+      "model": {
+        "encoder": {
+          "type": "gru" 
+        },
+        "dynamics": {
+          "type": "residual"
+        },
+        "decoder": {
+          "type": "mlp"
+        }
+      },
+      "observation": {
+        "epochs": 10,
+        "batch_size": 32,
+        "lr": 0.001,
+        "patience": 10,
+        "mask_ratio": 0.2
+      },
+      "dynamics": {
+        "epochs": 10,
+        "batch_size": 32,
+        "lr": 0.001,
+        "patience": 10,
+        "rollout_steps": 3
+      },
+      "loss": {
+        "clinical_weight": 1.0,
+        "time_weight": 0.0
+      },
+      "runtime": {
+        "device": "auto",
+        "output_root": "artifacts"
+      }
+    }
+    

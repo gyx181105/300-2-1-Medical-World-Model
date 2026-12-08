@@ -1,12 +1,12 @@
 
 {
       "experiment": {
-        "name": "smoke-002",
+        "name": "smoke-003",
         "seed": 42,
         "research_only": true
       },
       "data": {
-        "path": "artifacts/msp-v01"
+        "path": "artifacts/msp-v02"
       },
       "model": {
         "encoder": {

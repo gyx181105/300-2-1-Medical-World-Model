@@ -251,6 +251,7 @@ class SyntheticGenerator:
         )
 
     def _sample_latent(self, rng: np.random.Generator, patient: Patient) -> LatentState:
+        # 每日漂移系数：仅为合成实验参数，未经临床校准。
         # 分期越晚，肿瘤生长与肝衰退系数越大
         stage_scale = {
             BCLCStage.STAGE_0: 0.4,
@@ -266,9 +267,9 @@ class SyntheticGenerator:
             ChildPughClass.C: 1.5,
             ChildPughClass.UNKNOWN: 1.0,
         }[patient.child_pugh]
-        tumor_growth = float(np.clip(rng.normal(0.015, 0.006) * stage_scale, 0.001, 0.08))
+        tumor_growth = float(np.clip(rng.normal(0.002, 0.0008) * stage_scale, 0.0002, 0.008))
         liver_decline = float(
-            np.clip(rng.normal(0.008, 0.004) * child_scale, 0.0005, 0.05)
+            np.clip(rng.normal(0.0008, 0.0004) * child_scale, 0.00005, 0.004)
         )
         return LatentState(
             bclc=patient.bclc_stage,
@@ -319,7 +320,7 @@ class SyntheticGenerator:
             "platelet": float(np.clip(rng.normal(160 - 20 * latent.liver_decline * 50, 40), 30, 400)),
             "creatinine": float(np.clip(rng.normal(0.95, 0.2), 0.4, 3.0)),
             "tumor_size_cm": float(np.clip(rng.normal(size_mu, 0.8), 0.5, 20)),
-            "tumor_number": float(np.clip(rng.normal(n_mu, 0.8), 1.0, 15)),
+            "tumor_number": float(np.clip(np.rint(rng.normal(n_mu, 0.8)), 1, 15)),
         }
         return clip_features(raw)
 

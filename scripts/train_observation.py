@@ -451,7 +451,7 @@ def main():
         type=int,
         default=42,
     )
-
+    #
     parser.add_argument(
         "--device",
         default="auto",
@@ -463,7 +463,27 @@ def main():
         ],
     )
 
-    parser.add_argument("--encoder", choices=["gru", "mlp", "lstm"], default="gru")
+    parser.add_argument(
+        "--encoder", 
+        choices=["gru", "mlp", "lstm","transformer"], 
+        default="gru"
+        )
+
+    parser.add_argument(
+        "--num-heads",
+        type=int,
+        default=4,
+    )
+    parser.add_argument(
+        "--num-layers",
+        type=int,
+        default=2,
+    )
+    parser.add_argument(
+        "--ffn-dim",
+        type=int,
+        default=256,
+    )
     parser.add_argument("--decoder", choices=["mlp", "linear"], default="mlp")
 
     parser.add_argument(
@@ -519,12 +539,64 @@ def main():
     normalizer = bundle["normalizer"]
 
     print("[03 模型构建] Encoder → 潜在状态 → Decoder；两者均参与优化", flush=True)
+
+    # ========================================================
+    # 构建 Encoder 算法配置
+    # ========================================================
+
+    encoder_config = {
+        "type": args.encoder,
+    }
+
+    if args.encoder == "transformer":
+
+        if min(
+            args.num_heads,
+            args.num_layers,
+            args.ffn_dim,
+        ) < 1:
+            parser.error("Transformer 参数必须大于 0")
+
+        if 128 % args.num_heads != 0:
+            parser.error("128 必须能被 num-heads 整除")
+
+        encoder_config.update({
+            "num_heads": args.num_heads,
+            "num_layers": args.num_layers,
+            "ffn_dim": args.ffn_dim,
+        })
+
+        print("\n" + "=" * 65)
+        print("TEMPORAL TRANSFORMER CONFIGURATION")
+        print("=" * 65)
+
+        print("Hidden Dimension : 128")
+        print("Latent Dimension : 128")
+        print("Attention Heads  :", args.num_heads)
+        print("Layers           :", args.num_layers)
+        print("FFN Dimension    :", args.ffn_dim)
+        print("Causal Mask      : Enabled")
+        print("Padding Mask     : Enabled")
+        print("Time Embedding   : Enabled")
+        print("Dropout          : 0.1")
+
+    # ========================================================
+    # 创建 Observation Model
+    # ========================================================
+
     model = ObservationModel(
         hidden_dim=128,
         latent_dim=128,
-        encoder_config={"type": args.encoder},
-        decoder_config={"type": args.decoder},
+        encoder_config=encoder_config,
+        decoder_config={
+            "type": args.decoder,
+        },
     ).to(device)
+
+    print("\nMODEL ARCHITECTURE")
+    print("-" * 65)
+    print(model)
+    print("-" * 65)
 
     print('[04 优化器] AdamW；仅更新优化器所包含的参数', flush=True)
     optimizer = torch.optim.AdamW(

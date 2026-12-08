@@ -204,27 +204,39 @@ class ObservationModel(nn.Module):       # 观测模型类，继承自 PyTorch �
     # ========================================================
     # 3. 患者隐状态提取
     # ========================================================
-
     def encode(
         self,
-        batch: dict,                # 批次数据
+        batch: dict,                # 批次数据  
         artificial_mask: torch.Tensor | None = None,
-    ) -> torch.Tensor:                         # 返回患者隐状态
+    ) -> torch.Tensor:
+        
+        #统一构建临床输入
+        #包含临床特征、缺失掩码、时间及治疗
 
         x_in = self.build_input(  # 构建输入
-            batch,  # 批次数据
-            artificial_mask,  # 人工遮蔽掩码
-        )  # 输入
+            batch,              # 批次数据
+            artificial_mask,    # 人工遮蔽掩码
+        )                      # 输入
 
-        _, z_seq = self.encoder(x_in)  # 编码器
 
-        # 清除无效序列位置的隐状态。
-        return z_seq.masked_fill(  # 清除无效序列位置的隐状态
-            (~batch["pad_mask"].bool())  # 填充掩码
-            .unsqueeze(-1),  # 增加一个维度
-            0.0,  # 填充
-        )  # 清除无效序列位置的隐状态
+        #Transformer 需要额外的时间与 padding 信息
+        if self.encoder_config["type"] == "transformer":
+          _, z_seq = self.encoder(
+            x_in,
+            delta_t=batch["delta_t"],
+            pad_mask=batch["pad_mask"],
+            )  
 
+        else:
+            #原有 GRU、LSTM、MLP 接口保持不变
+          _, z_seq = self.encoder(x_in)
+
+
+        #清除无效序列位置的隐状态
+        return z_seq.masked_fill(
+            (~batch["pad_mask"].bool()).unsqueeze(-1), # 填充掩码
+            0.0, # 填充
+        ) 
     # ========================================================
     # 4. 前向传播与掩码恢复
     # ========================================================

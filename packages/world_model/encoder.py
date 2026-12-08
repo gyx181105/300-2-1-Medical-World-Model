@@ -5,6 +5,10 @@ from __future__ import annotations
 import torch
 from torch import nn
 
+from packages.world_model.temporal_transformer import (
+    TemporalTransformerEncoder,
+)
+
 
 class StateEncoder(nn.Module):
     """GRU Encoder。
@@ -60,11 +64,51 @@ class LSTMEncoder(nn.Module):
         return h, self.to_latent(h)
 
 
-ENCODER_REGISTRY = {"gru": StateEncoder, "mlp": VisitMLPEncoder, "lstm": LSTMEncoder}
+ENCODER_REGISTRY = {
+    "gru": StateEncoder,
+    "mlp": VisitMLPEncoder,
+    "lstm": LSTMEncoder,
+    "transformer": TemporalTransformerEncoder,
+    }
 
 
-def build_encoder(*, input_dim, hidden_dim=128, latent_dim=128, dropout=0.1, config=None):
-    kind = (config or {}).get("type", "gru")
+def build_encoder(
+    *,
+    input_dim, # 输入维度
+    hidden_dim=128, # 隐藏维度
+    latent_dim=128, # 潜在维度
+    dropout=0.1, #  dropout率
+    config=None, # 配置
+):
+
+    config = config or {} # 配置
+
+    kind = config.get("type", "gru") # 编码器类型
+
     if kind not in ENCODER_REGISTRY:
-        raise ValueError(f"Unknown encoder: {kind}")
-    return ENCODER_REGISTRY[kind](input_dim, hidden_dim, latent_dim, dropout)
+        raise ValueError(
+            f"Unknown encoder: {kind}" # 未知编码器
+        )
+
+    encoder_class = ENCODER_REGISTRY[kind] # 编码器类
+
+    # Transformer 独有的网络参数。
+    if kind == "transformer":
+
+        return encoder_class(
+            input_dim=input_dim, # 输入维度 input_dim: int,
+            hidden_dim=hidden_dim, # 隐藏维度 hidden_dim: int = 128,
+            latent_dim=latent_dim, # 潜在维度 latent_dim: int = 128,    dropout: float = 0.1,
+            dropout=dropout, #  dropout率
+            num_heads=config.get("num_heads", 4), # 多头注意力机制的头数
+            num_layers=config.get("num_layers", 2), # 层数 num_layers: int = 2,
+            ffn_dim=config.get("ffn_dim", 256), # 前馈神经网络的维度 ffn_dim: int = 256,
+        )
+
+    # 保留原有算法的构建方式。
+    return encoder_class(
+        input_dim, # 输入维度 input_dim: int,       
+        hidden_dim, # 隐藏维度 hidden_dim: int = 128,
+        latent_dim, # 潜在维度 latent_dim: int = 128,
+        dropout, #  dropout率 dropout: float = 0.1,
+    )

@@ -307,6 +307,7 @@ def main():
         args.data,
         batch_size=args.batch_size,
         seed=seed,
+        pin_memory=(torch.device(device).type == "cuda"),
     )
 
     if source_config.get('training_dataset_sha256') not in (None, training_data_hash):

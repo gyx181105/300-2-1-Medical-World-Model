@@ -42,7 +42,7 @@
     "time_weight": 0
   },
   "runtime": {
-    "device": "auto",
+    "device": "cuda",
     "output_root": "artifacts"
   }
 }

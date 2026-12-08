@@ -532,6 +532,7 @@ def main():
         args.data,
         batch_size=args.batch_size,
         seed=args.seed,
+        pin_memory=(device.type == "cuda"),
     )
 
     loaders = bundle["loaders"]

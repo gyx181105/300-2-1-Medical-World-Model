@@ -827,6 +827,12 @@ def main() -> None:
         action="store_true",
         help="清空同名 mwm-o/mwm-d/experiments/benchmark 产物后重跑（仅限 artifacts/ 内）",
     )
+    parser.add_argument(
+        "--device",
+        choices=["auto", "cpu", "cuda", "mps"],
+        default=None,
+        help="覆盖配置中的 runtime.device（服务器 GPU 训练用 cuda）",
+    )
     args = parser.parse_args()
 
     # 所有配置中的相对路径统一以项目根目录为准。
@@ -835,6 +841,8 @@ def main() -> None:
     os.chdir(PROJECT_ROOT)
 
     config = load_config(source_config)
+    if args.device is not None:
+        config.runtime.device = args.device
 
     if args.diagnose_data:
         if args.dry_run:

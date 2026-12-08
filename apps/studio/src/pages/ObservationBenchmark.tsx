@@ -6,9 +6,9 @@ type Feature = { count:number; normalized_rmse:number|null; baseline_rmse:number
 type Metrics = { mse:number; baseline_mse:number; improvement:number|null; masked_count:number; per_feature:Record<string,Feature> }
 type Report = { id:string; report:{ split:string; best_epoch:number; dataset_content_verified:boolean; config:{encoder_config:{type:string};decoder_config:{type:string}}; provenance:{protocol_id:string}; metrics:Record<string,Metrics> } }
 const fmt=(n:number|null|undefined)=>typeof n==="number"&&Number.isFinite(n)?n.toPrecision(5):"—"
-const colors=["#dc2626","#2563eb","#0d9488","#9333ea","#d97706"]
+const colors=["#dc2626","#2563eb","#0d9488","#9333ea","#d97706","#0891b2"]
 export default function ObservationBenchmark({initialReports=[]}:{initialReports?:string[]}){
-  const requested=[...new Set(initialReports.filter(Boolean))].slice(0,5)
+  const requested=[...new Set(initialReports.filter(Boolean))].slice(0,6)
   const q=useQuery({queryKey:["observation-benchmark"],queryFn:async()=>{
     const res=await fetch("/api/v1/training/runs/benchmark/observation",{cache:"no-store"})
     if(!res.ok)throw new Error("API "+res.status)
@@ -23,7 +23,7 @@ export default function ObservationBenchmark({initialReports=[]}:{initialReports
   const missing=requested.filter(id=>!all.some(r=>r.id===id))
   const active=groups.includes(group)?group:(target?.report.provenance.protocol_id??groups[0])
   const available=all.filter(r=>r.report.provenance.protocol_id===active)
-  const runs=available.filter(r=>(selected??available.slice(0,5).map(v=>v.id)).includes(r.id))
+  const runs=available.filter(r=>(selected??available.slice(0,6).map(v=>v.id)).includes(r.id))
   const ratios=["0.1","0.2","0.4"]
   const data=ratios.map(r=>({ratio:Number(r)*100,...Object.fromEntries(runs.map(v=>[v.id,v.report.metrics[r]?.mse])),baseline:runs[0]?.report.metrics[r]?.baseline_mse}))
   const keys=[...new Set(runs.flatMap(r=>Object.keys(r.report.metrics[ratio]?.per_feature??{})))]
@@ -34,7 +34,7 @@ export default function ObservationBenchmark({initialReports=[]}:{initialReports
       {q.isPending&&<p>Loading…</p>}{q.error&&<p role="alert">{String(q.error)}</p>}
       {!q.isPending&&!all.length&&<p>Run scripts/benchmark_observation.py to generate reports.</p>}
       {!!groups.length&&<select className="control" value={active} onChange={e=>{setGroup(e.target.value);setSelected(null)}}>{groups.map(g=><option key={g} value={g}>{g.slice(0,12)} · {all.find(r=>r.report.provenance.protocol_id===g)?.report.split}</option>)}</select>}
-      <div className="flex flex-wrap gap-4">{available.map(r=><label key={r.id} className="text-sm flex gap-2"><input type="checkbox" checked={runs.includes(r)} disabled={!runs.includes(r)&&runs.length>=5} onChange={e=>setSelected(e.target.checked?[...runs.map(v=>v.id),r.id]:runs.filter(v=>v.id!==r.id).map(v=>v.id))}/>{r.id}</label>)}</div>
+      <div className="flex flex-wrap gap-4">{available.map(r=><label key={r.id} className="text-sm flex gap-2"><input type="checkbox" checked={runs.includes(r)} disabled={!runs.includes(r)&&runs.length>=6} onChange={e=>setSelected(e.target.checked?[...runs.map(v=>v.id),r.id]:runs.filter(v=>v.id!==r.id).map(v=>v.id))}/>{r.id}</label>)}</div>
       <select className="control" value={ratio} onChange={e=>setRatio(e.target.value)}>{ratios.map(r=><option key={r} value={r}>{Number(r)*100}% masking</option>)}</select>
     </section>
     {!!runs.length&&<>

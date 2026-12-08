@@ -115,6 +115,11 @@ def train_epoch(
     return total_loss / batches, supervised_total / batches, temporal_total / batches, clinical_total / batches
 
 
+from packages.training.live_monitor import LiveTraining, monitored_main, atomic_json
+
+live_monitor = LiveTraining("dynamics")
+
+
 def main():
 
     parser = argparse.ArgumentParser(
@@ -236,6 +241,7 @@ def main():
         parents=True,
         exist_ok=True,
     )
+    live_monitor.start(args)
 
     # ==================================================
     # 1. 数据集及标准化参数校验
@@ -477,7 +483,7 @@ def main():
             "best": improved,
         })
 
-        save_json(
+        atomic_json(
             args.out / "history.json",
             history,
         )
@@ -613,4 +619,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    monitored_main(main, live_monitor)

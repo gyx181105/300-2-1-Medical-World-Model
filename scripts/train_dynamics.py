@@ -222,7 +222,7 @@ def main():
         choices=["auto", "cpu", "mps", "cuda"],
     )
 
-    parser.add_argument("--dynamics", choices=["mlp", "residual", "time_gated_residual", "neural_ode"], default="mlp")
+    parser.add_argument("--dynamics", choices=["mlp", "residual", "time_gated_residual", "neural_ode", "multiscale"], default="mlp")
     parser.add_argument("--gate", choices=["linear", "log", "exponential"], default="exponential")
     parser.add_argument("--tau-days", type=float, default=30.0)
     parser.add_argument('--time-weight', type=float, default=0.0)

@@ -120,7 +120,10 @@ class NeuralODEDynamics(nn.Module):
 
 
 # 显式白名单：不执行配置文件中的任意代码。
+from .multiscale_dynamics import MultiScaleDynamics
+
 DYNAMICS_REGISTRY = {
+    "multiscale": MultiScaleDynamics,
     "mlp": LatentDynamics,
     "neural_ode": NeuralODEDynamics,
     "residual": ResidualDynamics,

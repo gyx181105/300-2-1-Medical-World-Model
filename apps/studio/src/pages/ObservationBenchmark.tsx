@@ -7,18 +7,19 @@ type Metrics = { mse:number; baseline_mse:number; improvement:number|null; maske
 type Report = { id:string; report:{ split:string; best_epoch:number; dataset_content_verified:boolean; config:{encoder_config:{type:string};decoder_config:{type:string}}; provenance:{protocol_id:string}; metrics:Record<string,Metrics> } }
 const fmt=(n:number|null|undefined)=>typeof n==="number"&&Number.isFinite(n)?n.toPrecision(5):"—"
 const colors=["#dc2626","#2563eb","#0d9488","#9333ea","#d97706"]
-export default function ObservationBenchmark(){
+export default function ObservationBenchmark({initialReport=""}:{initialReport?:string}){
   const q=useQuery({queryKey:["observation-benchmark"],queryFn:async()=>{
     const res=await fetch("/api/v1/training/runs/benchmark/observation",{cache:"no-store"})
     if(!res.ok)throw new Error("API "+res.status)
     return (await res.json() as {reports:Report[]}).reports
   },refetchInterval:10000})
   const [group,setGroup]=useState("")
-  const [selected,setSelected]=useState<string[]|null>(null)
+  const [selected,setSelected]=useState<string[]|null>(initialReport?[initialReport]:null)
   const [ratio,setRatio]=useState("0.2")
   const all=q.data??[]
   const groups=[...new Set(all.map(r=>r.report.provenance.protocol_id))]
-  const active=groups.includes(group)?group:groups[0]
+  const target=all.find(r=>r.id===initialReport)
+  const active=groups.includes(group)?group:(target?.report.provenance.protocol_id??groups[0])
   const available=all.filter(r=>r.report.provenance.protocol_id===active)
   const runs=available.filter(r=>(selected??available.slice(0,5).map(v=>v.id)).includes(r.id))
   const ratios=["0.1","0.2","0.4"]
@@ -27,6 +28,7 @@ export default function ObservationBenchmark(){
   return <div className="space-y-4">
     <section className="panel p-4 space-y-3"><h2 className="text-lg font-semibold">Observation Benchmark</h2>
       <p className="text-xs muted">Masked reconstruction · Shared evaluation masks and normalization · Research only. Reconstruction is not future prediction.</p>
+      {initialReport&&!q.isPending&&!target&&<p role="alert">Requested report not found: {initialReport}</p>}
       {q.isPending&&<p>Loading…</p>}{q.error&&<p role="alert">{String(q.error)}</p>}
       {!q.isPending&&!all.length&&<p>Run scripts/benchmark_observation.py to generate reports.</p>}
       {!!groups.length&&<select className="control" value={active} onChange={e=>{setGroup(e.target.value);setSelected(null)}}>{groups.map(g=><option key={g} value={g}>{g.slice(0,12)} · {all.find(r=>r.report.provenance.protocol_id===g)?.report.split}</option>)}</select>}

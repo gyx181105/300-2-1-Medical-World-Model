@@ -44,6 +44,11 @@ class JobConfig(BaseModel):
     tau_days: float = Field(30, gt=0, le=3650)
     step_days: float = Field(30.0, gt=0, le=3650, allow_inf_nan=False)
     clinical_weight: float = Field(0.0, ge=0, allow_inf_nan=False)
+    clinical_horizon: int = Field(1, ge=1, le=5)
+    clinical_decay: float = Field(0.5, ge=0, allow_inf_nan=False)
+    clinical_loss_type: Literal["mse", "huber"] = "mse"
+    huber_delta: float = Field(1.0, gt=0, allow_inf_nan=False)
+    selection_metric: Literal["composite", "clinical", "latent"] = "composite"
     time_weight: float = Field(0.0, ge=0, allow_inf_nan=False)
     epochs: int = Field(100, ge=1, le=1000)
     batch_size: int = Field(32, ge=1, le=512)
@@ -593,7 +598,9 @@ def launch_job(job):
         cmd.extend(["--observation", str(obs)])
         job["source_sha256"] = fingerprint(obs / "best.pt")
         keys = common | {"algorithm", "gate", "tau_days", "step_days",
-                         "time_weight", "clinical_weight", "rollout_steps"}
+                         "time_weight", "clinical_weight", "clinical_horizon",
+                         "clinical_decay", "clinical_loss_type", "huber_delta",
+                         "selection_metric", "rollout_steps"}
     for key, value in c.model_dump(include=keys).items():
         cmd.extend(["--" + ("dynamics" if key == "algorithm" else key.replace("_", "-")), str(value)])
     env = dict(os.environ, PYTHONPATH=str(PROJECT_ROOT), MWM_MANAGED_JOB="1")

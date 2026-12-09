@@ -26,6 +26,28 @@ export interface HistoryPoint {
   val_loss: number
   val_baseline_mse: number
   best: boolean
+  train_supervised_loss?: number
+  train_clinical_loss?: number
+  train_weighted_clinical_loss?: number
+  train_time_loss?: number
+  val_latent_loss?: number
+  val_clinical_loss?: number
+  val_composite_loss?: number
+  train_clinical_loss_h1?: number | null
+  train_clinical_loss_h2?: number | null
+  train_clinical_loss_h3?: number | null
+  train_clinical_loss_h4?: number | null
+  train_clinical_loss_h5?: number | null
+  val_clinical_loss_h1?: number | null
+  val_clinical_loss_h2?: number | null
+  val_clinical_loss_h3?: number | null
+  val_clinical_loss_h4?: number | null
+  val_clinical_loss_h5?: number | null
+  val_clinical_count_h1?: number
+  val_clinical_count_h2?: number
+  val_clinical_count_h3?: number
+  val_clinical_count_h4?: number
+  val_clinical_count_h5?: number
 }
 
 export interface FeatureMetrics {

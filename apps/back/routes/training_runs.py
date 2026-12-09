@@ -254,6 +254,11 @@ def experiment_fingerprints(config, splits, algorithm):
         "seed", "hidden_dim", "epochs", "batch_size", "lr", "patience",
         "rollout_steps", "device")}
     controls["clinical_weight"] = config.get("clinical_weight", 0.0)
+    controls["clinical_horizon"] = config.get("clinical_horizon", 1)
+    controls["clinical_decay"] = config.get("clinical_decay", 0.5)
+    controls["clinical_loss_type"] = config.get("clinical_loss_type", "mse")
+    controls["huber_delta"] = config.get("huber_delta", 1.0)
+    controls["selection_metric"] = config.get("selection_metric", "composite")
     controls["time_weight"] = config.get("time_weight", 0.0)
     return {
         "protocol_id": digest(protocol),

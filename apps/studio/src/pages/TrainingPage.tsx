@@ -302,6 +302,7 @@ export default function TrainingPage({
                   history={history}
                   probabilistic={detail.model === "MWM-U"}
                   bestEpoch={detail.best_epoch}
+                  config={detail.config}
                 />
               )}
 

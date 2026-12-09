@@ -273,7 +273,8 @@ def validate_observation_checkpoint(
     由原有 train_dynamics.py 负责。
     """
 
-    directory = config.observation_dir
+    directory = config.resolved_observation_dir
+    reuse = config.dynamics.observation_checkpoint is not None
 
     required = [
         "best.pt",
@@ -331,6 +332,10 @@ def validate_observation_checkpoint(
         for key in ("num_heads", "num_layers", "ffn_dim"):
             if saved["encoder_config"].get(key) != getattr(config.model.encoder, key):
                 raise ValueError(f"Transformer checkpoint mismatch: {key}")
+
+    # 复用外部 MWM-O 时，不要求本实验 observation 超参与源 checkpoint 一致。
+    if reuse:
+        return
 
     # 检查配置中的观测训练参数是否一致。
     expected = {

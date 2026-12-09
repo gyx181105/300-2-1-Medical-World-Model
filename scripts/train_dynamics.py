@@ -47,7 +47,10 @@ from packages.training.dynamics_metrics import (
 from packages.training.io import save_json
 from packages.training.time_consistency import evaluate_time_consistency
 from packages.training.time_regularization import time_regularization
-from packages.training.clinical_loss import clinical_prediction_loss
+from packages.training.clinical_loss import (
+    clinical_prediction_loss_details,
+    pool_clinical_horizon_stats,
+)
 
 from scripts.train_observation import (
     resolve_device,
@@ -102,6 +105,10 @@ def train_epoch(
     device,
     time_weight=0.0,
     clinical_weight=0.0,
+    clinical_horizon=1,
+    clinical_decay=0.5,
+    clinical_loss_type="mse",
+    huber_delta=1.0,
 ):
 
     model.train()
@@ -112,6 +119,9 @@ def train_epoch(
     supervised_total = 0.0
     temporal_total = 0.0
     clinical_total = 0.0
+    weighted_clinical_total = 0.0
+    horizon_loss_sums = {h: 0.0 for h in range(1, clinical_horizon + 1)}
+    horizon_loss_batches = {h: 0 for h in range(1, clinical_horizon + 1)}
 
     for batch in loader:
 
@@ -128,9 +138,27 @@ def train_epoch(
 
         supervised = output["loss"]
         temporal = time_regularization(model, batch, output["states"]) if time_weight else supervised.new_zeros(())
-        clinical = clinical_prediction_loss(model, batch, output['states']) if clinical_weight else supervised.new_zeros(())
-        loss = supervised + time_weight * temporal + clinical_weight * clinical
+        if clinical_weight:
+            clinical_stats = clinical_prediction_loss_details(
+                model,
+                batch,
+                output["states"],
+                horizon=clinical_horizon,
+                decay=clinical_decay,
+                loss_type=clinical_loss_type,
+                huber_delta=huber_delta,
+            )
+            clinical = clinical_stats["total_loss"]
+            for h, value in clinical_stats["per_horizon_loss"].items():
+                if value is not None:
+                    horizon_loss_sums[h] += value
+                    horizon_loss_batches[h] += 1
+        else:
+            clinical = supervised.new_zeros(())
+        weighted_clinical = clinical_weight * clinical
+        loss = supervised + time_weight * temporal + weighted_clinical
         clinical_total += clinical.item()
+        weighted_clinical_total += weighted_clinical.item()
         supervised_total += supervised.item()
         temporal_total += temporal.item()
 
@@ -154,7 +182,70 @@ def train_epoch(
     if batches == 0:
         raise RuntimeError("训练集为空")
 
-    return total_loss / batches, supervised_total / batches, temporal_total / batches, clinical_total / batches
+    train_horizon = {
+        h: (horizon_loss_sums[h] / horizon_loss_batches[h] if horizon_loss_batches[h] else None)
+        for h in range(1, clinical_horizon + 1)
+    }
+    return {
+        "loss": total_loss / batches,
+        "supervised": supervised_total / batches,
+        "temporal": temporal_total / batches,
+        "clinical": clinical_total / batches,
+        "weighted_clinical": weighted_clinical_total / batches,
+        "clinical_horizons": train_horizon,
+    }
+
+
+@torch.no_grad()
+def evaluate_clinical_loss(
+    model,
+    loader,
+    device,
+    *,
+    clinical_horizon=1,
+    clinical_decay=0.5,
+    clinical_loss_type="mse",
+    huber_delta=1.0,
+):
+    """Dataset-level multi-step clinical loss (batch-size independent)."""
+
+    model.eval()
+    batch_stats = []
+    for batch in loader:
+        batch = move_batch(batch, device)
+        states = model.encode_states(batch)
+        batch_stats.append(
+            clinical_prediction_loss_details(
+                model,
+                batch,
+                states,
+                horizon=clinical_horizon,
+                decay=clinical_decay,
+                loss_type=clinical_loss_type,
+                huber_delta=huber_delta,
+            )
+        )
+    return pool_clinical_horizon_stats(
+        batch_stats,
+        horizon=clinical_horizon,
+        decay=clinical_decay,
+    )
+
+
+def selection_score(
+    *,
+    selection_metric: str,
+    val_latent_loss: float,
+    val_clinical_loss: float,
+    clinical_weight: float,
+) -> float:
+    if selection_metric == "latent":
+        return val_latent_loss
+    if selection_metric == "clinical":
+        return val_clinical_loss
+    if selection_metric == "composite":
+        return val_latent_loss + clinical_weight * val_clinical_loss
+    raise ValueError(f"unsupported selection_metric: {selection_metric}")
 
 
 from packages.training.live_monitor import LiveTraining, monitored_main, atomic_json
@@ -228,6 +319,19 @@ def main():
     parser.add_argument('--time-weight', type=float, default=0.0)
     parser.add_argument('--step-days', type=float, default=30.0)
     parser.add_argument('--clinical-weight', type=float, default=0.0)
+    parser.add_argument('--clinical-horizon', type=int, default=1)
+    parser.add_argument('--clinical-decay', type=float, default=0.5)
+    parser.add_argument(
+        '--clinical-loss-type',
+        choices=['mse', 'huber'],
+        default='mse',
+    )
+    parser.add_argument('--huber-delta', type=float, default=1.0)
+    parser.add_argument(
+        '--selection-metric',
+        choices=['composite', 'clinical', 'latent'],
+        default='composite',
+    )
     parser.add_argument(
         "--max-patients",
         type=int,
@@ -252,6 +356,12 @@ def main():
         parser.error('clinical-weight must be finite and nonnegative')
     if not math.isfinite(args.time_weight) or args.time_weight < 0:
         parser.error('time-weight must be finite and nonnegative')
+    if args.clinical_horizon < 1 or args.clinical_horizon > 5:
+        parser.error('clinical-horizon must be in [1, 5]')
+    if not math.isfinite(args.clinical_decay) or args.clinical_decay < 0:
+        parser.error('clinical-decay must be finite and nonnegative')
+    if not math.isfinite(args.huber_delta) or args.huber_delta <= 0:
+        parser.error('huber-delta must be finite and positive')
     if args.max_patients is not None and args.max_patients < 10:
         parser.error("max-patients 至少为 10")
     algorithm = {"type": args.dynamics}
@@ -521,7 +631,11 @@ def main():
         "algorithm": algorithm,
         "time_weight": args.time_weight,
         "clinical_weight": args.clinical_weight,
-        "selection_metric": "latent_rollout_plus_weighted_clinical_mse",
+        "clinical_horizon": args.clinical_horizon,
+        "clinical_decay": args.clinical_decay,
+        "clinical_loss_type": args.clinical_loss_type,
+        "huber_delta": args.huber_delta,
+        "selection_metric": args.selection_metric,
         "research_only": True,
         "data": str(args.data),
         "max_patients": args.max_patients,
@@ -589,8 +703,10 @@ def main():
             flush=True,
         )
         print(
-            f"  [explain] 损失项: supervised + clinical×{args.clinical_weight} + "
-            f"temporal×{args.time_weight}",
+            f"  [explain] 损失项: supervised + clinical×{args.clinical_weight} "
+            f"(H={args.clinical_horizon}, decay={args.clinical_decay}, "
+            f"{args.clinical_loss_type}) + temporal×{args.time_weight} | "
+            f"selection={args.selection_metric}",
             flush=True,
         )
     best_val = float("inf")
@@ -610,14 +726,23 @@ def main():
         epoch_started = time.perf_counter()
         if torch.device(device).type == 'cuda':
             torch.cuda.reset_peak_memory_stats(device)
-        train_loss, supervised_loss, temporal_loss, clinical_loss = train_epoch(
+        train_metrics = train_epoch(
             model,
             loaders["train"],
             optimizer,
             device,
             args.time_weight,
             args.clinical_weight,
+            clinical_horizon=args.clinical_horizon,
+            clinical_decay=args.clinical_decay,
+            clinical_loss_type=args.clinical_loss_type,
+            huber_delta=args.huber_delta,
         )
+        train_loss = train_metrics["loss"]
+        supervised_loss = train_metrics["supervised"]
+        temporal_loss = train_metrics["temporal"]
+        clinical_loss = train_metrics["clinical"]
+        weighted_clinical_loss = train_metrics["weighted_clinical"]
 
         synchronize_device(device)
         train_seconds = time.perf_counter() - epoch_started
@@ -629,25 +754,46 @@ def main():
             normalizer,
             max_horizon=args.rollout_steps,
         )
+        if args.clinical_weight:
+            val_clinical_stats = evaluate_clinical_loss(
+                model,
+                loaders["val"],
+                device,
+                clinical_horizon=args.clinical_horizon,
+                clinical_decay=args.clinical_decay,
+                clinical_loss_type=args.clinical_loss_type,
+                huber_delta=args.huber_delta,
+            )
+            val_clinical_loss = float(val_clinical_stats["total_loss"])
+            if not val_clinical_stats["effective_horizons"]:
+                raise RuntimeError("No observed clinical validation targets")
+        else:
+            val_clinical_stats = {
+                "per_horizon_loss": {
+                    h: None for h in range(1, args.clinical_horizon + 1)
+                },
+                "per_horizon_count": {
+                    h: 0 for h in range(1, args.clinical_horizon + 1)
+                },
+            }
+            val_clinical_loss = 0.0
 
         synchronize_device(device)
         val_seconds = time.perf_counter() - val_started
         throughput = len(bundle["datasets"]["train"]) / max(train_seconds, 1e-9)
-        # 早停使用多步验证误差，
-        # 与单步预测指标分别记录。
-        val_loss = sum(
+        # 隐空间验证：多步衰减加权 MSE（与历史一致）。
+        val_latent_loss = sum(
             item["mse"]
             * 0.5 ** (item["horizon"] - 1)
             for item in val["rollout"]
         )
-
-        val_latent_loss = val_loss
-        clinical_metrics = [m for m in val["per_feature"].values() if m["count"] > 0]
-        clinical_count = sum(m["count"] for m in clinical_metrics)
-        val_clinical_loss = (sum(m["normalized_rmse"] ** 2 * m["count"] for m in clinical_metrics) / clinical_count) if clinical_count else 0.0
-        if args.clinical_weight and not clinical_count:
-            raise RuntimeError("No observed clinical validation targets")
-        val_loss = val_latent_loss + args.clinical_weight * val_clinical_loss
+        composite_loss = val_latent_loss + args.clinical_weight * val_clinical_loss
+        val_loss = selection_score(
+            selection_metric=args.selection_metric,
+            val_latent_loss=val_latent_loss,
+            val_clinical_loss=val_clinical_loss,
+            clinical_weight=args.clinical_weight,
+        )
 
         val_baseline = sum(
             item["baseline_mse"]
@@ -685,24 +831,32 @@ def main():
 
             stale += 1
 
-        history.append({
+        history_row = {
             "epoch": epoch,
             "train_loss": train_loss,
             "train_supervised_loss": supervised_loss,
             "train_time_loss": temporal_loss,
             "train_clinical_loss": clinical_loss,
+            "train_weighted_clinical_loss": weighted_clinical_loss,
             "val_loss": val_loss,
+            "val_composite_loss": composite_loss,
             "val_latent_loss": val_latent_loss,
             "val_clinical_loss": val_clinical_loss,
             "val_baseline_mse": val_baseline,
             "val_single_step_mse": val["mse"],
+            "selection_metric": args.selection_metric,
             "best": improved,
             "train_seconds": train_seconds,
             "val_seconds": val_seconds,
             "epoch_seconds": time.perf_counter() - epoch_started,
             "patients_per_second": throughput,
             "peak_gpu_memory_mb": (torch.cuda.max_memory_allocated(device) / 1e6 if torch.device(device).type == "cuda" else None),
-        })
+        }
+        for h in range(1, args.clinical_horizon + 1):
+            history_row[f"train_clinical_loss_h{h}"] = train_metrics["clinical_horizons"].get(h)
+            history_row[f"val_clinical_loss_h{h}"] = val_clinical_stats["per_horizon_loss"].get(h)
+            history_row[f"val_clinical_count_h{h}"] = val_clinical_stats["per_horizon_count"].get(h, 0)
+        history.append(history_row)
 
         atomic_json(
             args.out / "history.json",
@@ -713,9 +867,11 @@ def main():
         print(
             f"Epoch {epoch:03d}/{args.epochs} | "
             f"train {train_loss:.6f} "
-            f"(sup {supervised_loss:.6f} cli {clinical_loss:.6f} tmp {temporal_loss:.6f}) | "
+            f"(sup {supervised_loss:.6f} cli {clinical_loss:.6f} "
+            f"wcli {weighted_clinical_loss:.6f} tmp {temporal_loss:.6f}) | "
             f"val {val_loss:.6f} "
-            f"(lat {val_latent_loss:.6f} cli {val_clinical_loss:.6f}) | "
+            f"(lat {val_latent_loss:.6f} cli {val_clinical_loss:.6f} "
+            f"cmp {composite_loss:.6f}) | "
             f"base {val_baseline:.6f} | "
             f"best {best_epoch} ({best_val:.6f}) | "
             f"pat {stale}/{args.patience} | "
@@ -775,6 +931,11 @@ def main():
         "algorithm": algorithm,
         "time_weight": args.time_weight,
         "clinical_weight": args.clinical_weight,
+        "clinical_horizon": args.clinical_horizon,
+        "clinical_decay": args.clinical_decay,
+        "clinical_loss_type": args.clinical_loss_type,
+        "huber_delta": args.huber_delta,
+        "selection_metric": args.selection_metric,
         "time_consistency": evaluate_time_consistency(model, loaders["test"], device),
     }
 

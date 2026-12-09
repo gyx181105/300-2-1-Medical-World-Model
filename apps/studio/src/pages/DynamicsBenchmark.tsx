@@ -102,6 +102,30 @@ export default function DynamicsBenchmark({initialReports=[]}:{initialReports?:s
     }
     return row
   }):[]
+  const meanNrmse=(r:Run,h:string)=>{
+    const feats=Object.values(r.report.test.per_horizon_feature?.[h]??(h==="1"?r.report.test.per_feature:{}))
+    const vals=feats.map(v=>v?.normalized_rmse).filter((v):v is number=>typeof v==="number"&&Number.isFinite(v))
+    if(!vals.length) return null
+    return vals.reduce((a,b)=>a+b,0)/vals.length
+  }
+  const validCount=(r:Run,h:string)=>{
+    const feats=Object.values(r.report.test.per_horizon_feature?.[h]??(h==="1"?r.report.test.per_feature:{}))
+    const counts=feats.map(v=>v?.count).filter((v):v is number=>typeof v==="number"&&Number.isFinite(v))
+    if(!counts.length) return null
+    return counts.reduce((a,b)=>a+b,0)
+  }
+  const clinicalNrmseCurve=[1,2,3,4,5].map(h=>({
+    h,
+    ...Object.fromEntries(runs.map(r=>[r.id, meanNrmse(r,String(h))])),
+  }))
+  const clinicalMaeByFeature=keys.map(k=>{
+    const row:Record<string,string|number|null>={feature:featureLabel(k)}
+    for(const r of runs){
+      const cell=features(r)[k]
+      row[r.id]=typeof cell?.mae==="number"&&Number.isFinite(cell.mae)?cell.mae:null
+    }
+    return row
+  })
   const runSnapshot=(r:Run)=>{
     const best=r.history.find(v=>v.epoch===r.report.best_epoch)
     return {
@@ -111,15 +135,27 @@ export default function DynamicsBenchmark({initialReports=[]}:{initialReports?:s
       evalMse:typeof r.report.test.rollout[0]?.mse==="number"?Number(r.report.test.rollout[0]?.mse):null,
       bestEpoch:r.report.best_epoch,
       clinicalLambda:typeof r.config.clinical_weight==="number"?Number(r.config.clinical_weight):null,
+      clinicalHorizon:typeof r.config.clinical_horizon==="number"?Number(r.config.clinical_horizon):null,
+      clinicalDecay:typeof r.config.clinical_decay==="number"?Number(r.config.clinical_decay):null,
+      clinicalLossType:typeof r.config.clinical_loss_type==="string"?String(r.config.clinical_loss_type):null,
+      selectionMetric:typeof r.config.selection_metric==="string"?String(r.config.selection_metric):null,
       timeLambda:typeof r.config.time_weight==="number"?Number(r.config.time_weight):null,
+      nrmseT3:meanNrmse(r,"3"),
+      nrmseT5:meanNrmse(r,"5"),
     }
   }
   const overallRows:[string, (s:ReturnType<typeof runSnapshot>)=>string|number|null][]=[
     ["Val latent loss", s=>s.valLatent==null?"—":fmt(s.valLatent)],
     ["Val clinical loss", s=>s.valClinical==null?"—":fmt(s.valClinical)],
     ["Evaluation latent MSE", s=>s.evalMse==null?"—":fmt(s.evalMse)],
+    ["Mean clinical NRMSE T+3", s=>s.nrmseT3==null?"—":fmt(s.nrmseT3)],
+    ["Mean clinical NRMSE T+5", s=>s.nrmseT5==null?"—":fmt(s.nrmseT5)],
     ["Best epoch", s=>s.bestEpoch??"—"],
     ["Clinical λ", s=>s.clinicalLambda==null?"—":fmt(s.clinicalLambda)],
+    ["Clinical horizon", s=>s.clinicalHorizon==null?"—":s.clinicalHorizon],
+    ["Clinical decay", s=>s.clinicalDecay==null?"—":fmt(s.clinicalDecay)],
+    ["Clinical loss type", s=>s.clinicalLossType??"—"],
+    ["Selection metric", s=>s.selectionMetric??"—"],
     ["Time λ", s=>s.timeLambda==null?"—":fmt(s.timeLambda)],
   ]
   const pctGain=(base:number|null, value:number|null)=>{
@@ -307,8 +343,63 @@ export default function DynamicsBenchmark({initialReports=[]}:{initialReports?:s
         )}
       </div>
     </section>
-    {source==="training"&&<section className="panel p-4"><h3 className="font-semibold mb-3">Validation convergence</h3><select className="control" value={metric} onChange={e=>setMetric(e.target.value)}><option value="val_latent_loss">Latent loss</option><option value="val_clinical_loss">Clinical loss</option></select><ResponsiveContainer width="100%" height={280}><LineChart data={curves}><CartesianGrid vertical={false}/><XAxis dataKey="epoch"/><YAxis/><Tooltip/><Legend/>{runs.map((r,i)=><Line key={r.id} dataKey={r.id} name={shortName(r)} stroke={colors[i%colors.length]} dot={false}/>)}</LineChart></ResponsiveContainer></section>}
+    {source==="training"&&<section className="panel p-4"><h3 className="font-semibold mb-3">Validation convergence</h3><select className="control" value={metric} onChange={e=>setMetric(e.target.value)}><option value="val_latent_loss">Latent loss</option><option value="val_clinical_loss">Clinical loss</option><option value="val_clinical_loss_h1">Clinical T+1</option><option value="val_clinical_loss_h3">Clinical T+3</option><option value="val_clinical_loss_h5">Clinical T+5</option></select><ResponsiveContainer width="100%" height={280}><LineChart data={curves}><CartesianGrid vertical={false}/><XAxis dataKey="epoch"/><YAxis/><Tooltip/><Legend/>{runs.map((r,i)=><Line key={r.id} dataKey={r.id} name={shortName(r)} stroke={colors[i%colors.length]} dot={false} connectNulls/>)}</LineChart></ResponsiveContainer></section>}
     <section className="panel p-4"><h3 className="font-semibold">Latent rollout · MSE</h3><ResponsiveContainer width="100%" height={300}><LineChart data={rollout}><CartesianGrid vertical={false}/><XAxis dataKey="h"/><YAxis/><Tooltip/><Legend/>{runs.flatMap((r,i)=>[<Line key={r.id} dataKey={r.id} name={shortName(r)} stroke={colors[i%colors.length]}/>,<Line key={r.id+" baseline"} dataKey={r.id+" baseline"} name={shortName(r)+" baseline"} stroke={colors[i%colors.length]} strokeDasharray="4 4"/>])}</LineChart></ResponsiveContainer></section>
+    <section className="panel p-4 space-y-3">
+      <div>
+        <h3 className="font-semibold">Multi-step clinical NRMSE</h3>
+        <p className="text-xs muted mt-1">Equal-weight mean across clinical features at each horizon. Missing horizons show as —, never 0.</p>
+      </div>
+      <ResponsiveContainer width="100%" height={300}>
+        <LineChart data={clinicalNrmseCurve}>
+          <CartesianGrid vertical={false}/>
+          <XAxis dataKey="h" tickFormatter={(v)=>`T+${v}`}/>
+          <YAxis/>
+          <Tooltip formatter={(value)=>typeof value==="number"?fmt(value):"—"}/>
+          <Legend/>
+          {runs.map((r,i)=><Line key={r.id} dataKey={r.id} name={shortName(r)} stroke={colors[i%colors.length]} connectNulls dot/>)}
+        </LineChart>
+      </ResponsiveContainer>
+      <div className="overflow-x-auto">
+        <table className="w-full text-xs text-left">
+          <thead><tr><th className="p-2">Horizon</th>{runs.map(r=><th key={r.id} className="p-2">{friendlyLabel(r.id)||shortName(r)}</th>)}</tr></thead>
+          <tbody>
+            {[1,2,3,4,5].map(h=>(
+              <tr key={h} className="border-t border-border">
+                <td className="p-2">T+{h}</td>
+                {runs.map(r=><td key={r.id} className="p-2 tabular-nums">{fmt(meanNrmse(r,String(h)))} <span className="muted">· n={validCount(r,String(h))??"—"}</span></td>)}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </section>
+    <section className="panel p-4 space-y-2 overflow-x-auto">
+      <h3 className="font-semibold">Multi-step clinical MAE · T+{horizon}</h3>
+      <p className="text-xs muted">Raw-unit MAE by feature. Do not average across features with different units.</p>
+      <table className="w-full text-xs text-left">
+        <thead><tr><th className="p-3">Feature</th>{runs.map(r=><th key={r.id} className="p-3">{friendlyLabel(r.id)||shortName(r)}</th>)}</tr></thead>
+        <tbody>{clinicalMaeByFeature.map(row=><tr key={String(row.feature)} className="border-t border-border"><td className="p-3">{row.feature}</td>{runs.map(r=><td key={r.id} className="p-3 tabular-nums">{fmt(row[r.id])}</td>)}</tr>)}</tbody>
+      </table>
+    </section>
+    <section className="panel p-4 overflow-x-auto">
+      <h3 className="font-semibold mb-2">Loss / selection parameters</h3>
+      <table className="w-full text-xs text-left">
+        <thead><tr><th className="p-2">Run</th><th className="p-2">λ</th><th className="p-2">Horizon</th><th className="p-2">Decay</th><th className="p-2">Loss</th><th className="p-2">Selection</th><th className="p-2">Observation</th></tr></thead>
+        <tbody>{runs.map(r=>{
+          const s=runSnapshot(r)
+          return <tr key={r.id} className="border-t border-border">
+            <td className="p-2" title={r.id}>{friendlyLabel(r.id)||shortName(r)}</td>
+            <td className="p-2">{s.clinicalLambda==null?"—":fmt(s.clinicalLambda)}</td>
+            <td className="p-2">{s.clinicalHorizon??"—"}</td>
+            <td className="p-2">{s.clinicalDecay==null?"—":fmt(s.clinicalDecay)}</td>
+            <td className="p-2">{s.clinicalLossType??"—"}</td>
+            <td className="p-2">{s.selectionMetric??"—"}</td>
+            <td className="p-2 font-mono break-all">{typeof r.config.observation_checkpoint==="string"?String(r.config.observation_checkpoint):"—"}</td>
+          </tr>
+        })}</tbody>
+      </table>
+    </section>
     <section className="panel p-4 overflow-x-auto space-y-4">
       <div>
         <h3 className="font-semibold">Clinical metrics</h3>

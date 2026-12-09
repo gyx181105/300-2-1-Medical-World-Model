@@ -235,6 +235,18 @@ class DynamicsTrainingConfig(TrainingConfig):
         ge=1,
     )
 
+    # Early stopping / best.pt 选择指标。
+    # composite = latent + clinical_weight * clinical（历史默认）
+    selection_metric: Literal[
+        "composite",
+        "clinical",
+        "latent",
+    ] = "composite"
+
+    # 复用已有 MWM-O 产物目录（含 best.pt）。
+    # 为空时使用本实验 observation_dir。
+    observation_checkpoint: Path | None = None
+
 
 # ============================================================
 # 8. 损失函数配置
@@ -246,6 +258,28 @@ class LossConfig(StrictConfig):
     clinical_weight: float = Field(
         default=1.0,
         ge=0,
+    )
+
+    # 临床监督的最大访视步长（T+1 … T+H）。
+    clinical_horizon: int = Field(
+        default=1,
+        ge=1,
+        le=5,
+    )
+
+    # 多步临床损失指数衰减底数：w(h) = decay^(h-1)。
+    clinical_decay: float = Field(
+        default=0.5,
+        ge=0,
+    )
+
+    # 临床损失类型（标准化特征空间）。
+    clinical_loss_type: Literal["mse", "huber"] = "mse"
+
+    # Huber 损失 delta（仅 clinical_loss_type=huber 时生效）。
+    huber_delta: float = Field(
+        default=1.0,
+        gt=0,
     )
 
     # 时间一致性损失权重。
@@ -327,6 +361,14 @@ class MWMTrainingConfig(StrictConfig):
         """
 
         return self.experiment_dir / "observation"
+
+    @property
+    def resolved_observation_dir(self) -> Path:
+        """MWM-O directory used for dynamics training (supports reuse)."""
+
+        if self.dynamics.observation_checkpoint is not None:
+            return Path(self.dynamics.observation_checkpoint)
+        return self.observation_dir
 
     @property
     def dynamics_dir(self) -> Path:
@@ -462,13 +504,15 @@ def build_dynamics_args(
     training = config.dynamics
     algorithm = config.model.dynamics
 
+    loss = config.loss
+
     args = [
         "--data",
         str(config.data.path),
 
-        # 直接使用本实验的观测模型产物。
+        # 本实验或复用的观测模型产物。
         "--observation",
-        str(config.observation_dir),
+        str(config.resolved_observation_dir),
 
         "--out",
         str(config.dynamics_dir),
@@ -492,10 +536,25 @@ def build_dynamics_args(
         str(training.rollout_steps),
 
         "--clinical-weight",
-        str(config.loss.clinical_weight),
+        str(loss.clinical_weight),
+
+        "--clinical-horizon",
+        str(loss.clinical_horizon),
+
+        "--clinical-decay",
+        str(loss.clinical_decay),
+
+        "--clinical-loss-type",
+        loss.clinical_loss_type,
+
+        "--huber-delta",
+        str(loss.huber_delta),
 
         "--time-weight",
-        str(config.loss.time_weight),
+        str(loss.time_weight),
+
+        "--selection-metric",
+        training.selection_metric,
 
         "--device",
         config.runtime.device,

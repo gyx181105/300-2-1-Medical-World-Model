@@ -75,11 +75,17 @@ const CONFIG_ORDER = [
   "mask_ratio",
   "rollout_steps",
   "clinical_weight",
+  "clinical_horizon",
+  "clinical_decay",
+  "clinical_loss_type",
+  "huber_delta",
+  "selection_metric",
   "time_weight",
   "seed",
   "device",
   "data",
   "observation",
+  "observation_checkpoint",
   "treatment_alignment",
   "parameters",
   "feature_keys",
@@ -754,7 +760,7 @@ export default function LiveTraining() {
                   hasClinical &&
                   plot(
                     "Clinical reconstruction",
-                    "Clinical losses remain measured even when training weight is zero",
+                    "Multi-step clinical losses · train/val · missing horizons omitted",
                     [
                       { key: "val_clinical_loss", name: "Val clinical", color: CHART.clinical },
                       ...(cw !== undefined && cw > 0
@@ -764,10 +770,20 @@ export default function LiveTraining() {
                               name: "Train clinical",
                               color: CHART.train,
                             },
+                            {
+                              key: "train_weighted_clinical_loss",
+                              name: "Weighted clinical",
+                              color: CHART.single,
+                            },
                           ]
                         : []),
+                      { key: "val_clinical_loss_h1", name: "Val T+1", color: "#0d9488" },
+                      { key: "val_clinical_loss_h2", name: "Val T+2", color: "#2563eb" },
+                      { key: "val_clinical_loss_h3", name: "Val T+3", color: "#9333ea" },
+                      { key: "val_clinical_loss_h4", name: "Val T+4", color: "#ca8a04" },
+                      { key: "val_clinical_loss_h5", name: "Val T+5", color: "#ea580c" },
                     ],
-                    { height: 250 },
+                    { height: 280 },
                   )}
                 {plot(
                   "Objective gap",

@@ -1,0 +1,69 @@
+{
+  "experiment": {
+    "name": "v02-cl-03-w0p5",
+    "seed": 42,
+    "research_only": true
+  },
+  "data": {
+    "path": "artifacts/datasets/msp-v-10000.pt"
+  },
+  "model": {
+    "encoder": {
+      "type": "transformer",
+      "num_heads": 4,
+      "num_layers": 2,
+      "ffn_dim": 256,
+      "temporal_features": {
+        "enabled": true,
+        "groups": {
+          "elapsed_time": false,
+          "state_change": true,
+          "historical_trend": false,
+          "observation_age": true,
+          "treatment_history": true
+        },
+        "rolling_window": 3,
+        "projection_dim": 128,
+        "fusion": "gated",
+        "normalization": "train_zscore",
+        "use_validity_mask": true
+      }
+    },
+    "dynamics": {
+      "type": "neural_ode",
+      "step_days": 30
+    },
+    "decoder": {
+      "type": "mlp"
+    }
+  },
+  "observation": {
+    "epochs": 30,
+    "batch_size": 64,
+    "lr": 0.001,
+    "patience": 15,
+    "mask_ratio": 0.2
+  },
+  "dynamics": {
+    "epochs": 30,
+    "batch_size": 64,
+    "lr": 0.001,
+    "patience": 15,
+    "rollout_steps": 3,
+    "latent_cache": true,
+    "selection_metric": "composite",
+    "observation_checkpoint": "artifacts/experiments/temporal-partial-v01/observation"
+  },
+  "loss": {
+    "clinical_weight": 0.5,
+    "clinical_horizon": 1,
+    "clinical_decay": 0.5,
+    "clinical_loss_type": "mse",
+    "huber_delta": 1.0,
+    "time_weight": 0
+  },
+  "runtime": {
+    "device": "auto",
+    "output_root": "artifacts"
+  }
+}

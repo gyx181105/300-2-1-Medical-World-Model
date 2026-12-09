@@ -34,50 +34,53 @@ def cache_identity(root, seed, max_visits, max_patients):
     })
 
 
-def cache_path(root, identity):
-    return Path(root) / ".compiled" / (identity + ".pt")
+def read_payload(path):
+    from packages.data.schemas import CLINICAL_FEATURE_KEYS
+    payload = torch.load(path, map_location="cpu", weights_only=True)
+    if payload.get("format") != "msp-tensor-v1" or payload.get("feature_keys") != list(CLINICAL_FEATURE_KEYS):
+        raise ValueError("Unsupported compiled dataset format or features")
+    return payload
 
 
-def load_compiled(root, identity):
+def load_compiled(path, seed, max_visits, max_patients):
     from packages.data.msp_dataset import MSPDataset
-    path = cache_path(root, identity)
-    if not path.is_file():
-        return None
-    try:
-        payload = torch.load(path, map_location="cpu", weights_only=True)
-        if payload["identity"] != identity:
-            return None
-        datasets = {}
-        for name in ("train", "val", "test"):
-            data = payload["datasets"][name]
-            dataset = MSPDataset.__new__(MSPDataset)
-            dataset.items = data["items"]
-            dataset.excluded_patients = data["excluded_patients"]
-            dataset.transition_count = data["transition_count"]
-            datasets[name] = dataset
-        return datasets, FeatureNormalizer.from_state_dict(payload["normalizer"]), payload["split_ids"]
-    except Exception as exc:
-        print(f"[dataset] cache rejected: {exc}", flush=True)
-        return None
+    payload = read_payload(path)
+    if payload["seed"] != seed or payload["max_visits"] != max_visits:
+        raise ValueError("Dataset seed/max_visits mismatch; compile explicitly")
+    if max_patients is not None and payload["max_patients"] != max_patients:
+        raise ValueError("Compile a separate subset dataset")
+    datasets = {}
+    for name in ("train", "val", "test"):
+        data = payload["datasets"][name]
+        dataset = MSPDataset.__new__(MSPDataset)
+        dataset.items = data["items"]
+        dataset.excluded_patients = data["excluded_patients"]
+        dataset.transition_count = data["transition_count"]
+        datasets[name] = dataset
+    return datasets, FeatureNormalizer.from_state_dict(payload["normalizer"]), payload["split_ids"]
 
 
-def save_compiled(root, identity, datasets, normalizer, split_ids):
-    path = cache_path(root, identity)
+def save_compiled(path, identity, datasets, normalizer, split_ids, *, seed, max_visits, max_patients):
+    from packages.data.schemas import CLINICAL_FEATURE_KEYS
+    path = Path(path)
+    if path.suffix != ".pt":
+        raise ValueError("Output must be a .pt file")
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = {
-        "identity": identity,
+        "format": "msp-tensor-v1", "identity": identity,
+        "feature_keys": list(CLINICAL_FEATURE_KEYS),
+        "seed": seed, "max_visits": max_visits, "max_patients": max_patients,
         "datasets": {name: {"items": ds.items,
                             "excluded_patients": ds.excluded_patients,
                             "transition_count": ds.transition_count}
                      for name, ds in datasets.items()},
-        "normalizer": normalizer.state_dict(),
-        "split_ids": split_ids,
+        "normalizer": normalizer.state_dict(), "split_ids": split_ids,
     }
     fd, tmp = tempfile.mkstemp(dir=path.parent, suffix=".tmp")
     os.close(fd)
     try:
         torch.save(payload, tmp)
-        os.replace(tmp, path)
+        os.link(tmp, path)  # atomic publish; never overwrite existing dataset
     finally:
         Path(tmp).unlink(missing_ok=True)
     return path

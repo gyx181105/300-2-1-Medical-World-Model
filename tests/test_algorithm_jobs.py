@@ -45,6 +45,34 @@ def test_job_lifecycle(tmp_path, monkeypatch):
     assert client.delete(f"{base}/{created}").status_code == 200
 
 
+def test_source_prefers_compiled_pt_over_raw_dir(tmp_path, monkeypatch):
+    """Same stem: datasets/*.pt must win over artifacts/{name}/ cohort dir."""
+    monkeypatch.setattr(jobs, "ARTIFACTS_DIR", tmp_path)
+    raw = tmp_path / "msp-v-10000"
+    raw.mkdir()
+    (raw / "manifest.json").write_text("{}")
+    datasets = tmp_path / "datasets"
+    datasets.mkdir()
+    pt = datasets / "msp-v-10000.pt"
+    pt.write_bytes(b"tensor-dataset")
+    resolved = jobs.source("msp-v-10000")
+    assert resolved == pt.resolve()
+    assert resolved.is_file()
+
+
+def test_benchmark_sources_lists_pt_before_raw_duplicate(tmp_path, monkeypatch):
+    monkeypatch.setattr(jobs, "ARTIFACTS_DIR", tmp_path)
+    raw = tmp_path / "msp-v-10000"
+    raw.mkdir()
+    (raw / "manifest.json").write_text("{}")
+    datasets = tmp_path / "datasets"
+    datasets.mkdir()
+    (datasets / "msp-v-10000.pt").write_bytes(b"tensor-dataset")
+    names = jobs.benchmark_sources()["datasets"]
+    assert names[0] == "msp-v-10000"
+    assert names.count("msp-v-10000") == 1
+
+
 def test_result_verification(tmp_path, monkeypatch):
     monkeypatch.setattr(jobs, "ARTIFACTS_DIR", tmp_path)
     obs = tmp_path / "mwm-o-v01"

@@ -71,12 +71,18 @@ class JobConfig(BaseModel):
 
 
 def source(name):
-    """Resolve a run checkpoint dir or a dataset path under artifacts/."""
+    """Resolve a run checkpoint dir or a dataset path under artifacts/.
+
+    Prefer compiled ``datasets/{name}.pt`` over a same-named raw cohort directory.
+    Only ``mwm-*`` ids go through logical run-dir resolution first.
+    """
     if not re.fullmatch(r"[A-Za-z0-9_.-]+", name):
         raise HTTPException(400, "Invalid source ID")
-    path = resolve_run_dir(ARTIFACTS_DIR, name)
-    if path is not None:
-        return path
+    # Training / benchmark checkpoint ids only — never treat cohort names as runs.
+    if name.startswith("mwm-"):
+        path = resolve_run_dir(ARTIFACTS_DIR, name)
+        if path is not None:
+            return path
 
     root = ARTIFACTS_DIR.resolve()
     candidates: list[Path] = []
@@ -238,6 +244,13 @@ class BenchmarkConfig(BaseModel):
 def benchmark_sources():
     runs, datasets = [], []
     if ARTIFACTS_DIR.is_dir():
+        pt_names: list[str] = []
+        dir_names: list[str] = []
+        datasets_root = ARTIFACTS_DIR / "datasets"
+        if datasets_root.is_dir() and not datasets_root.is_symlink():
+            for path in sorted(datasets_root.glob("*.pt")):
+                if path.is_file() and not path.is_symlink():
+                    pt_names.append(path.stem)
         for folder in (ARTIFACTS_DIR, ARTIFACTS_DIR / "raw"):
             if not folder.is_dir() or folder.is_symlink():
                 continue
@@ -245,12 +258,7 @@ def benchmark_sources():
                 if path.is_symlink() or not path.is_dir():
                     continue
                 if (path / "manifest.json").is_file():
-                    datasets.append(path.name)
-        datasets_root = ARTIFACTS_DIR / "datasets"
-        if datasets_root.is_dir() and not datasets_root.is_symlink():
-            for path in sorted(datasets_root.glob("*.pt")):
-                if path.is_file() and not path.is_symlink():
-                    datasets.append(path.stem)
+                    dir_names.append(path.name)
         for stage, model in (("observation", "MWM-O"), ("dynamics", "MWM-D")):
             for run_id, path in iter_stage_run_dirs(ARTIFACTS_DIR, stage):
                 try:
@@ -261,8 +269,8 @@ def benchmark_sources():
                                      "checkpoint_modified_at": datetime.fromtimestamp((path / "best.pt").stat().st_mtime, timezone.utc).isoformat()})
                 except (OSError, ValueError, AttributeError):
                     continue
-    # Prefer compiled .pt stem when both raw cohort and dataset share a name.
-    datasets = list(dict.fromkeys(datasets))
+        # Prefer compiled .pt stem when both raw cohort and dataset share a name.
+        datasets = list(dict.fromkeys([*pt_names, *dir_names]))
     return {"runs": runs, "datasets": datasets}
 
 

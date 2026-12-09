@@ -25,3 +25,65 @@ def analysis(dataset: str):
         return analyze_features(read_payload(path))
     except (ValueError, KeyError, RuntimeError, OSError) as exc:
         raise HTTPException(422, "Dataset analysis failed") from exc
+
+
+from pathlib import Path
+from fastapi import Query
+from threading import Lock
+
+_importance_lock = Lock()
+
+
+def _artifact(relative, dataset=False):
+    root = ARTIFACTS_DIR.resolve()
+    path = root / relative
+    if not path.resolve().is_relative_to(root) or path.is_symlink() or not path.is_file():
+        raise HTTPException(404, "Artifact not found")
+    if dataset and (Path(relative).name != relative or not relative.endswith(".pt")):
+        raise HTTPException(400, "Invalid dataset")
+    return path
+
+
+@router.get("/checkpoints")
+def checkpoints():
+    root = ARTIFACTS_DIR.resolve()
+    return {"checkpoints": sorted(str(p.relative_to(root)) for p in root.rglob("dynamics.pt")
+                                  if p.is_file() and not p.is_symlink() and p.resolve().is_relative_to(root))}
+
+
+@router.get("/importance")
+def importance(dataset: str, checkpoint: str, horizon: int = Query(1, ge=1, le=5),
+               limit: int = Query(64, ge=2, le=128)):
+    from packages.data.dataset_compiler import read_payload
+    from packages.data.feature_importance import load_model, analyze_importance
+    if Path(dataset).name != dataset or not dataset.endswith(".pt"):
+        raise HTTPException(400, "Invalid dataset")
+    path = _artifact("datasets/" + dataset)
+    ck = _artifact(checkpoint)
+    if ck.name != "dynamics.pt":
+        raise HTTPException(400, "Select dynamics.pt")
+    if not _importance_lock.acquire(blocking=False):
+        raise HTTPException(409, "Analysis already running")
+    try:
+        payload = read_payload(path)
+        return analyze_importance(load_model(ck, path, payload), payload, horizon=horizon, limit=limit)
+    except (ValueError, KeyError, RuntimeError, OSError) as exc:
+        raise HTTPException(422, str(exc)) from exc
+    finally:
+        _importance_lock.release()
+
+
+@router.get("/mutual-information")
+def mi(dataset: str, horizon: int = Query(1, ge=1, le=5)):
+    from packages.data.dataset_compiler import read_payload
+    from packages.data.feature_importance import mutual_information
+    if Path(dataset).name != dataset or not dataset.endswith(".pt"):
+        raise HTTPException(400, "Invalid dataset")
+    if not _importance_lock.acquire(blocking=False):
+        raise HTTPException(409, "Analysis already running")
+    try:
+        return mutual_information(read_payload(_artifact("datasets/" + dataset)), horizon)
+    except (ValueError, KeyError, RuntimeError, OSError) as exc:
+        raise HTTPException(422, str(exc)) from exc
+    finally:
+        _importance_lock.release()

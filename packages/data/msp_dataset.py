@@ -61,6 +61,12 @@ def resolve_msp_patient_ids(
     """读取 manifest 中的患者 ID；可选按排序后截断。"""
 
     root = Path(root)
+    if root.suffix == '.pt':
+        from packages.data.dataset_compiler import read_payload
+        payload = read_payload(root)
+        if max_patients is not None and payload['max_patients'] != max_patients:
+            raise ValueError('Compile a separate subset dataset')
+        return sorted(pid for ids in payload['split_ids'].values() for pid in ids)
     manifest = json.loads(
         (root / "manifest.json").read_text(
             encoding="utf-8"
@@ -498,7 +504,7 @@ def create_msp_loaders(
         仅加载前 N 名患者（按 ID 排序后截断），便于快速试跑。
     """
 
-    from packages.data.dataset_compiler import cache_identity, load_compiled, save_compiled
+    from packages.data.dataset_compiler import load_compiled
 
     started = last = perf_counter()
     def mark(stage):
@@ -507,15 +513,11 @@ def create_msp_loaders(
         print(f"[dataset] {stage}: {now-last:.3f}s (total {now-started:.3f}s)", flush=True)
         last = now
 
-    identity = cache_identity(root, seed, max_visits, max_patients)
-    mark("source fingerprint")
-    compiled = load_compiled(root, identity)
-    mark("compiled cache lookup")
-    if compiled is not None:
-        datasets, normalizer, split_ids = compiled
-        print("[dataset] compiled cache HIT", flush=True)
+    if Path(root).suffix == ".pt":
+        datasets, normalizer, split_ids = load_compiled(root, seed, max_visits, max_patients)
+        mark("explicit tensor dataset loaded")
     else:
-        print("[dataset] compiled cache MISS", flush=True)
+        # Legacy JSON input remains supported, without automatic compilation.
         trajectories = load_msp_trajectories(
             root,
             max_patients=max_patients,
@@ -556,14 +558,6 @@ def create_msp_loaders(
         # 释放原始 Pydantic 轨迹对象的引用。
         del trajectories
         del splits
-
-        if cache_identity(root, seed, max_visits, max_patients) != identity:
-            raise RuntimeError("Dataset changed during compilation")
-        try:
-            save_compiled(root, identity, datasets, normalizer, split_ids)
-        except OSError as exc:
-            print(f"[dataset] cache write skipped: {exc}", flush=True)
-        mark("compiled cache write")
 
     def original_collate(items):
 

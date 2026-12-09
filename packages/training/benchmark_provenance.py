@@ -46,6 +46,8 @@ def dataset_sha256(root, patient_ids=None):
     actually used for training.
     """
     root = Path(root).resolve()
+    if root.suffix == ".pt":
+        return file_sha256(root)
     manifest = root / "manifest.json"
     if not manifest.is_file():
         raise ValueError("Dataset manifest or JSON files missing")

@@ -141,6 +141,46 @@ def test_checkpoint_roundtrip_prediction_stable(tmp_path):
     torch.testing.assert_close(z0, z1)
 
 
+def test_mwm_o_best_restores_temporal_normalizer(tmp_path):
+    from packages.world_model.checkpoint_io import load_mwm_o_best
+
+    model = _model().eval()
+    batch = DynamicsModel.align_history(_batch())
+    with torch.no_grad():
+        out0 = model(batch, mask_ratio=0.2, generator=torch.Generator().manual_seed(0))
+
+    path = tmp_path / "obs_best.pt"
+    torch.save(
+        {
+            "model_state": model.state_dict(),
+            "normalizer": {
+                "mean": torch.zeros(len(CLINICAL_FEATURE_KEYS)),
+                "std": torch.ones(len(CLINICAL_FEATURE_KEYS)),
+                "log_afp": True,
+            },
+            "config": {
+                "model": "MWM-O",
+                "hidden_dim": 128,
+                "latent_dim": 128,
+                "encoder_config": model.encoder_config,
+                "decoder_config": model.decoder_config,
+            },
+            "temporal_normalizer_state": model.temporal_normalizer.state_dict(),
+            "epoch": 1,
+            "val_loss": 0.1,
+        },
+        path,
+    )
+
+    restored, _ = load_mwm_o_best(path)
+    assert restored.temporal_normalizer is not None
+    assert restored.temporal_normalizer.fitted
+    with torch.no_grad():
+        out1 = restored(batch, mask_ratio=0.2, generator=torch.Generator().manual_seed(0))
+    torch.testing.assert_close(out0["loss"], out1["loss"])
+    torch.testing.assert_close(out0["reconstructed"], out1["reconstructed"])
+
+
 def test_mwm_d_best_persists_temporal_normalizer(tmp_path):
     from packages.world_model.checkpoint_io import (
         load_mwm_d_best,

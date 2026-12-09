@@ -124,6 +124,33 @@ def mwm_d_dynamics_only_payload(
     return payload
 
 
+def load_mwm_o_best(checkpoint_path: str | Path) -> tuple[ObservationModel, dict]:
+    """Load a full runnable MWM-O from ``best.pt`` (includes temporal normalizer)."""
+    path = Path(checkpoint_path)
+    checkpoint = torch.load(path, map_location="cpu", weights_only=True)
+    if "model_state" not in checkpoint:
+        kind = checkpoint.get("checkpoint_kind") or "unknown"
+        raise ValueError(
+            "需要完整 MWM-O best.pt（含 model_state）。"
+            f"当前文件 kind={kind!r}"
+        )
+    config = checkpoint["config"]
+    if config.get("model") != "MWM-O":
+        raise ValueError("需要 MWM-O best.pt")
+
+    model = ObservationModel(
+        feature_dim=FEATURE_DIM,
+        treatment_dim=TREATMENT_DIM,
+        hidden_dim=config["hidden_dim"],
+        latent_dim=config["latent_dim"],
+        encoder_config=config.get("encoder_config"),
+        decoder_config=config.get("decoder_config"),
+    )
+    attach_temporal_normalizer(model, checkpoint, config=config)
+    model.load_state_dict(checkpoint["model_state"], strict=True)
+    return model.eval(), checkpoint
+
+
 def load_mwm_d_best(checkpoint_path: str | Path) -> tuple[DynamicsModel, dict]:
     """Load a full runnable MWM-D from ``best.pt`` (not ``dynamics.pt``)."""
     path = Path(checkpoint_path)

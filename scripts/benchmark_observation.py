@@ -7,6 +7,7 @@ import torch
 
 from packages.data.msp_dataset import create_msp_loaders
 from packages.data.schemas import CLINICAL_FEATURE_KEYS
+from packages.world_model.checkpoint_io import attach_temporal_normalizer
 from packages.world_model.observation import ObservationModel
 from packages.training.benchmark_provenance import dataset_sha256, file_sha256, json_sha256
 from scripts.train_observation import evaluate, resolve_device
@@ -42,6 +43,9 @@ def main():
     device = resolve_device(args.device)
     model = ObservationModel(hidden_dim=c["hidden_dim"], latent_dim=c["latent_dim"],
                              encoder_config=c["encoder_config"], decoder_config=c["decoder_config"])
+    # Temporal-enabled MWM-O stores a fitted TemporalFeatureNormalizer outside
+    # model_state; attach it before evaluate() or build_temporal_input fails.
+    attach_temporal_normalizer(model, best, config=c)
     model.load_state_dict(best["model_state"], strict=True)
     model.to(device)
     seed = 2026 if args.split == "val" else 2027

@@ -141,6 +141,72 @@ def test_checkpoint_roundtrip_prediction_stable(tmp_path):
     torch.testing.assert_close(z0, z1)
 
 
+def test_mwm_d_best_persists_temporal_normalizer(tmp_path):
+    from packages.world_model.checkpoint_io import (
+        load_mwm_d_best,
+        mwm_d_dynamics_only_payload,
+        mwm_d_payload,
+    )
+
+    observation = _model().eval()
+    dynamics = DynamicsModel(observation, rollout_steps=2, dynamics_config={"type": "mlp"})
+    batch = _batch()
+    with torch.no_grad():
+        z0 = dynamics.encode_states(batch)
+        step0 = dynamics.predict_step(
+            z0[:, 0], batch["treatment"][:, 0], batch["delta_t"][:, 1]
+        )
+
+    config = {
+        "model": "MWM-D",
+        "hidden_dim": 128,
+        "latent_dim": 128,
+        "rollout_steps": 2,
+        "observation_hidden_dim": 128,
+        "encoder_config": observation.encoder_config,
+        "decoder_config": observation.decoder_config,
+        "algorithm": {"type": "mlp"},
+        "feature_keys": list(CLINICAL_FEATURE_KEYS),
+    }
+    normalizer = {
+        "mean": torch.zeros(len(CLINICAL_FEATURE_KEYS)),
+        "std": torch.ones(len(CLINICAL_FEATURE_KEYS)),
+        "log_afp": True,
+    }
+    best_path = tmp_path / "best.pt"
+    dyn_path = tmp_path / "dynamics.pt"
+    torch.save(
+        mwm_d_payload(dynamics, config=config, normalizer_state=normalizer, epoch=1, val_loss=0.1),
+        best_path,
+    )
+    torch.save(
+        mwm_d_dynamics_only_payload(dynamics, config=config, normalizer_state=normalizer),
+        dyn_path,
+    )
+
+    best_ck = torch.load(best_path, map_location="cpu", weights_only=True)
+    dyn_ck = torch.load(dyn_path, map_location="cpu", weights_only=True)
+    assert "temporal_normalizer_state" in best_ck
+    assert "temporal_normalizer_state" in dyn_ck
+    assert "model_state" in best_ck and "dynamics_state" in dyn_ck
+    assert "model_state" not in dyn_ck
+
+    restored, _ = load_mwm_d_best(best_path)
+    with torch.no_grad():
+        z1 = restored.encode_states(batch)
+        step1 = restored.predict_step(
+            z1[:, 0], batch["treatment"][:, 0], batch["delta_t"][:, 1]
+        )
+    torch.testing.assert_close(z0, z1)
+    torch.testing.assert_close(step0, step1)
+
+    try:
+        load_mwm_d_best(dyn_path)
+        assert False, "dynamics.pt must not load as full model"
+    except ValueError as exc:
+        assert "dynamics.pt" in str(exc) or "model_state" in str(exc)
+
+
 def test_old_checkpoint_loads_without_temporal(tmp_path):
     model = ObservationModel(
         dropout=0.0,

@@ -1259,7 +1259,7 @@ function Importance({ dataset }: { dataset: string }) {
           value={checkpoint}
           onChange={(e) => setCheckpoint(e.target.value)}
         >
-          <option value="">Select dynamics checkpoint</option>
+          <option value="">Select MWM-D best.pt (full model)</option>
           {files.data?.checkpoints.map((p) => (
             <option key={p}>{p}</option>
           ))}

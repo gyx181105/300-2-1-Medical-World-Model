@@ -668,14 +668,16 @@ def main():
 
             stale = 0
 
+            from packages.world_model.checkpoint_io import mwm_d_payload
+
             torch.save(
-                {
-                    "model_state": model.state_dict(),
-                    "normalizer": saved,
-                    "config": config,
-                    "epoch": epoch,
-                    "val_loss": val_loss,
-                },
+                mwm_d_payload(
+                    model,
+                    config=config,
+                    normalizer_state=saved,
+                    epoch=epoch,
+                    val_loss=val_loss,
+                ),
                 args.out / "best.pt",
             )
 
@@ -776,16 +778,16 @@ def main():
         "time_consistency": evaluate_time_consistency(model, loaders["test"], device),
     }
 
+    from packages.world_model.checkpoint_io import mwm_d_dynamics_only_payload
+
+    # dynamics.pt = dynamics-only weights (+ temporal normalizer provenance).
+    # Full runnable model for Benchmark / Simulation / importance: best.pt.
     torch.save(
-        {
-            "dynamics_state": {
-                key: value.detach().cpu()
-                for key, value
-                in model.dynamics.state_dict().items()
-            },
-            "config": config,
-            "normalizer": saved,
-        },
+        mwm_d_dynamics_only_payload(
+            model,
+            config=config,
+            normalizer_state=saved,
+        ),
         args.out / "dynamics.pt",
     )
 

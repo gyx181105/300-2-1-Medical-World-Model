@@ -2,15 +2,15 @@
 import torch
 from packages.data.dataset import collate_trajectories, FeatureNormalizer
 from packages.data.schemas import CLINICAL_FEATURE_KEYS
-from packages.world_model.observation import ObservationModel
-from packages.world_model.dynamics_model import DynamicsModel
 from packages.training.benchmark_provenance import file_sha256, json_sha256
+from packages.world_model.checkpoint_io import load_mwm_d_best
 
 
 def load_model(checkpoint, dataset, payload):
-    ck = torch.load(checkpoint, map_location="cpu", weights_only=True)
+    """Load full MWM-D from ``best.pt`` (not dynamics-only ``dynamics.pt``)."""
+    model, ck = load_mwm_d_best(checkpoint)
     c = ck["config"]
-    if c["model"] != "MWM-D" or c["training_dataset_sha256"] != file_sha256(dataset):
+    if c["training_dataset_sha256"] != file_sha256(dataset):
         raise ValueError("Checkpoint and dataset must match")
     if c["training_splits_sha256"] != json_sha256(payload["split_ids"]):
         raise ValueError("Split mismatch")
@@ -19,12 +19,7 @@ def load_model(checkpoint, dataset, payload):
             raise ValueError("Normalizer mismatch")
     if ck["normalizer"]["log_afp"] != payload["normalizer"]["log_afp"]:
         raise ValueError("Normalizer mismatch")
-    obs = ObservationModel(hidden_dim=c["observation_hidden_dim"], latent_dim=c["latent_dim"],
-                           encoder_config=c["encoder_config"], decoder_config=c["decoder_config"])
-    model = DynamicsModel(obs, hidden_dim=c["hidden_dim"], rollout_steps=c["rollout_steps"],
-                          dynamics_config=c["algorithm"])
-    model.load_state_dict(ck["model_state"])
-    return model.eval().requires_grad_(False)
+    return model.requires_grad_(False)
 
 
 def forecast(model, batch, horizon):

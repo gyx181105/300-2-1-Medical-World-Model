@@ -8,7 +8,6 @@ import torch
 from packages.data.msp_dataset import create_msp_loaders
 from packages.data.dataset import FeatureNormalizer
 from packages.data.schemas import CLINICAL_FEATURE_KEYS
-from packages.world_model.dynamics_model import DynamicsModel
 from packages.training.dynamics_metrics import evaluate_dynamics
 from scripts.train_observation import resolve_device
 from packages.training.time_consistency import evaluate_time_consistency
@@ -40,10 +39,10 @@ def main():
     current = bundle["normalizer"].state_dict()
     if any(not torch.equal(saved[k], current[k]) for k in ("mean", "std")) or saved["log_afp"] != current["log_afp"]:
         raise ValueError("Normalization differs")
-    model = DynamicsModel.from_checkpoint(
-        config["observation_checkpoint"], hidden_dim=config["hidden_dim"],
-        rollout_steps=config["rollout_steps"], dynamics_config=config["algorithm"])
-    model.load_state_dict(best["model_state"], strict=True)
+    from packages.world_model.checkpoint_io import load_mwm_d_best
+
+    # Prefer self-contained MWM-D best.pt (includes temporal_normalizer_state).
+    model, _ = load_mwm_d_best(args.run / "best.pt")
     device = resolve_device(args.device)
     model.to(device)
     result = evaluate_dynamics(model, bundle["loaders"][args.split], device,

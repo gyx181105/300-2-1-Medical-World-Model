@@ -46,9 +46,11 @@ def _artifact(relative, dataset=False):
 
 @router.get("/checkpoints")
 def checkpoints():
+    """List full MWM-D best.pt files (not dynamics-only dynamics.pt)."""
     root = ARTIFACTS_DIR.resolve()
-    return {"checkpoints": sorted(str(p.relative_to(root)) for p in root.rglob("dynamics.pt")
-                                  if p.is_file() and not p.is_symlink() and p.resolve().is_relative_to(root))}
+    return {"checkpoints": sorted(str(p.relative_to(root)) for p in root.rglob("best.pt")
+                                  if p.is_file() and not p.is_symlink() and p.resolve().is_relative_to(root)
+                                  and p.parent.name.startswith("mwm-d"))}
 
 
 @router.get("/importance")
@@ -60,8 +62,11 @@ def importance(dataset: str, checkpoint: str, horizon: int = Query(1, ge=1, le=5
         raise HTTPException(400, "Invalid dataset")
     path = _artifact("datasets/" + dataset)
     ck = _artifact(checkpoint)
-    if ck.name != "dynamics.pt":
-        raise HTTPException(400, "Select dynamics.pt")
+    if ck.name != "best.pt":
+        raise HTTPException(
+            400,
+            "Select MWM-D best.pt (full model). dynamics.pt is dynamics-only weights.",
+        )
     if not _importance_lock.acquire(blocking=False):
         raise HTTPException(409, "Analysis already running")
     try:

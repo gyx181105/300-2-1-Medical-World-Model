@@ -32,7 +32,7 @@ const navigation = [
   {
     title: "MODEL LAB",
     items: [
-      { name: "特征工程", path: "/features", icon: ChartNoAxesCombined },
+      { name: "Feature Engineering", path: "/features", icon: ChartNoAxesCombined },
       {
         name: "Training Center",
         path: "/training",

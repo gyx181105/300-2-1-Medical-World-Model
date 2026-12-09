@@ -99,3 +99,17 @@ def temporal(dataset: str, window: int = Query(3, ge=2, le=12)):
         return temporal_report(read_payload(_artifact("datasets/" + dataset)), window)
     except (ValueError, KeyError, RuntimeError, OSError) as exc:
         raise HTTPException(422, str(exc)) from exc
+
+
+@router.get("/temporal-normalization")
+def temporal_normalization(dataset: str, window: int = Query(3, ge=2, le=12)):
+    from packages.data.dataset_compiler import read_payload
+    from packages.data.temporal_features import temporal_normalization_report
+    if Path(dataset).name != dataset or not dataset.endswith(".pt"):
+        raise HTTPException(400, "Invalid dataset")
+    try:
+        return temporal_normalization_report(
+            read_payload(_artifact("datasets/" + dataset)), window
+        )
+    except (ValueError, KeyError, RuntimeError, OSError) as exc:
+        raise HTTPException(422, str(exc)) from exc

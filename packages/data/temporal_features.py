@@ -201,7 +201,7 @@ def build_temporal_features(batch, window=3, groups=None):
     }
 
 
-def temporal_report(payload, window=3, groups=None):
+def _aligned_train_batch(payload):
     from packages.data.dataset import collate_trajectories
 
     items = payload["datasets"]["train"]["items"]
@@ -210,6 +210,11 @@ def temporal_report(payload, window=3, groups=None):
     b["treatment"] = torch.cat(
         [torch.zeros_like(b["treatment"][:, :1]), b["treatment"][:, :-1]], 1
     )
+    return b
+
+
+def temporal_report(payload, window=3, groups=None):
+    b = _aligned_train_batch(payload)
     out = build_temporal_features(b, window=window, groups=groups)
     rows = []
     visits = int(b["pad_mask"].sum())
@@ -228,6 +233,56 @@ def temporal_report(payload, window=3, groups=None):
         "split": "train",
         "window": window,
         "visits": visits,
+        "rows": rows,
+        "groups": {g: len(ix) for g, ix in out["groups"].items()},
+    }
+
+
+def temporal_normalization_report(payload, window=3, groups=None):
+    """训练集时间特征：原始统计 vs Train Z-Score 标准化后统计（只读诊断）。"""
+    from packages.data.temporal_normalizer import (
+        TEMPORAL_NORMALIZER_VERSION,
+        TemporalFeatureNormalizer,
+    )
+
+    b = _aligned_train_batch(payload)
+    out = build_temporal_features(b, window=window, groups=groups)
+    visits = int(b["pad_mask"].sum())
+    if not out["names"]:
+        return {
+            "split": "train",
+            "window": window,
+            "visits": visits,
+            "version": TEMPORAL_NORMALIZER_VERSION,
+            "rows": [],
+            "groups": {g: len(ix) for g, ix in out["groups"].items()},
+        }
+    normalizer = TemporalFeatureNormalizer(out["names"]).fit(
+        out["values"], out["valid"]
+    )
+    normalized = normalizer.transform(out["values"], out["valid"])
+    rows = []
+    for i, name in enumerate(out["names"]):
+        mask = out["valid"][..., i]
+        raw = out["values"][..., i][mask]
+        z = normalized[..., i][mask]
+        rows.append(
+            {
+                "feature": name,
+                "transform": normalizer.transforms[i],
+                "count": int(raw.numel()),
+                "coverage": raw.numel() / max(1, visits),
+                "raw_mean": float(raw.mean()) if raw.numel() else None,
+                "raw_std": float(raw.std(unbiased=False)) if raw.numel() else None,
+                "normalized_mean": float(z.mean()) if z.numel() else None,
+                "normalized_std": float(z.std(unbiased=False)) if z.numel() else None,
+            }
+        )
+    return {
+        "split": "train",
+        "window": window,
+        "visits": visits,
+        "version": normalizer.version,
         "rows": rows,
         "groups": {g: len(ix) for g, ix in out["groups"].items()},
     }

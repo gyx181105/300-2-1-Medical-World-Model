@@ -17,6 +17,7 @@ from packages.training.benchmark_provenance import dataset_sha256, file_sha256, 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--run", type=Path, required=True)
+    parser.add_argument("--run-id", type=str, default=None)
     parser.add_argument("--data", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--split", choices=["val", "test"], default="val")
@@ -57,7 +58,7 @@ def main():
                 "treatment_alignment": config.get("treatment_alignment"), "metric_version": "clinical-persistence-temporal-v2", "temporal_days": [30, 90, 180], "temporal_substeps": 3}
     provenance = {**protocol, "protocol_id": json_sha256(protocol), "checkpoint_sha256": checkpoint_hash}
     report = {"model": "MWM-D", "research_only": True, "split": args.split,
-              "run": args.run.name, "best_epoch": best["epoch"], "config": config,
+              "run": args.run_id or args.run.name, "best_epoch": best["epoch"], "config": config,
               "dataset_content_verified": config.get("training_dataset_sha256") == data_hash, "provenance": provenance, "metrics": result}
     payload = json.dumps(report, indent=2, allow_nan=False)
     args.out.parent.mkdir(parents=True, exist_ok=True)

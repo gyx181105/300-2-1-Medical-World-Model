@@ -297,7 +297,7 @@ def start_benchmark(job):
         raise HTTPException(409, "Output already exists")
     script = "benchmark_observation.py" if c.stage == "observation" else "benchmark_dynamics.py"
     cmd = [sys.executable, "-u", str(PROJECT_ROOT / "scripts" / script),
-           "--run", str(run), "--data", str(data), "--out", str(out),
+           "--run", str(run), "--run-id", c.run, "--data", str(data), "--out", str(out),
            "--split", c.split, "--device", c.device]
     job["status"] = "running"
     save(job)

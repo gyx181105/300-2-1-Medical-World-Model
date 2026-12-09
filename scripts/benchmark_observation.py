@@ -15,6 +15,7 @@ from scripts.train_observation import evaluate, resolve_device
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--run", type=Path, required=True)
+    p.add_argument("--run-id", type=str, default=None)
     p.add_argument("--data", type=Path, required=True)
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--split", choices=["val", "test"], default="val")
@@ -53,7 +54,7 @@ def main():
                for r in protocol["mask_ratios"]}
     if data_hash != dataset_sha256(args.data) or checkpoint_hash != file_sha256(path):
         raise RuntimeError("Inputs changed during evaluation")
-    report = {"model": "MWM-O", "research_only": True, "run": args.run.name,
+    report = {"model": "MWM-O", "research_only": True, "run": args.run_id or args.run.name,
               "split": args.split, "config": c, "best_epoch": best["epoch"],
               "dataset_content_verified": c.get("training_dataset_sha256") == data_hash,
               "provenance": {**protocol, "protocol_id": json_sha256(protocol), "checkpoint_sha256": checkpoint_hash},

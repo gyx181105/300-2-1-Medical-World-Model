@@ -87,3 +87,15 @@ def mi(dataset: str, horizon: int = Query(1, ge=1, le=5)):
         raise HTTPException(422, str(exc)) from exc
     finally:
         _importance_lock.release()
+
+
+@router.get("/temporal")
+def temporal(dataset: str, window: int = Query(3, ge=2, le=12)):
+    from packages.data.dataset_compiler import read_payload
+    from packages.data.temporal_features import temporal_report
+    if Path(dataset).name != dataset or not dataset.endswith(".pt"):
+        raise HTTPException(400, "Invalid dataset")
+    try:
+        return temporal_report(read_payload(_artifact("datasets/" + dataset)), window)
+    except (ValueError, KeyError, RuntimeError, OSError) as exc:
+        raise HTTPException(422, str(exc)) from exc

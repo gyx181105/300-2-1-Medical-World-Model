@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import os
 import random
+from time import perf_counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -497,42 +498,72 @@ def create_msp_loaders(
         仅加载前 N 名患者（按 ID 排序后截断），便于快速试跑。
     """
 
-    trajectories = load_msp_trajectories(
-        root,
-        max_patients=max_patients,
-    )
+    from packages.data.dataset_compiler import cache_identity, load_compiled, save_compiled
 
-    splits = split_patients(
-        trajectories,
-        seed=seed,
-    )
+    started = last = perf_counter()
+    def mark(stage):
+        nonlocal last
+        now = perf_counter()
+        print(f"[dataset] {stage}: {now-last:.3f}s (total {now-started:.3f}s)", flush=True)
+        last = now
 
-    datasets = {
-        name: MSPDataset(
-            items,
-            max_visits=max_visits,
+    identity = cache_identity(root, seed, max_visits, max_patients)
+    mark("source fingerprint")
+    compiled = load_compiled(root, identity)
+    mark("compiled cache lookup")
+    if compiled is not None:
+        datasets, normalizer, split_ids = compiled
+        print("[dataset] compiled cache HIT", flush=True)
+    else:
+        print("[dataset] compiled cache MISS", flush=True)
+        trajectories = load_msp_trajectories(
+            root,
+            max_patients=max_patients,
         )
-        for name, items in splits.items()
-    }
 
-    # 保持原有标准化计算方式不变，
-    # 避免已有 checkpoint 的标准化参数不一致。
-    normalizer = fit_train_normalizer(
-        datasets["train"]
-    )
+        mark('JSON read + validation')
+        splits = split_patients(
+            trajectories,
+            seed=seed,
+        )
 
-    split_ids = {
-        name: [
-            item.patient.patient_id
-            for item in items
-        ]
-        for name, items in splits.items()
-    }
+        mark('patient split')
+        datasets = {
+            name: MSPDataset(
+                items,
+                max_visits=max_visits,
+            )
+            for name, items in splits.items()
+        }
 
-    # Tensor 数据集已经建立，
-    # 释放原始 Pydantic 轨迹对象的引用。
-    del trajectories
-    del splits
+        # 保持原有标准化计算方式不变，
+        # 避免已有 checkpoint 的标准化参数不一致。
+        mark('trajectory validation + tensor conversion')
+        normalizer = fit_train_normalizer(
+            datasets["train"]
+        )
+
+        mark('train normalizer fit')
+        split_ids = {
+            name: [
+                item.patient.patient_id
+                for item in items
+            ]
+            for name, items in splits.items()
+        }
+
+        # Tensor 数据集已经建立，
+        # 释放原始 Pydantic 轨迹对象的引用。
+        del trajectories
+        del splits
+
+        if cache_identity(root, seed, max_visits, max_patients) != identity:
+            raise RuntimeError("Dataset changed during compilation")
+        try:
+            save_compiled(root, identity, datasets, normalizer, split_ids)
+        except OSError as exc:
+            print(f"[dataset] cache write skipped: {exc}", flush=True)
+        mark("compiled cache write")
 
     def original_collate(items):
 
@@ -560,6 +591,7 @@ def create_msp_loaders(
         loader_datasets = datasets
         collate_fn = original_collate
 
+    mark('normalization preparation')
     loaders = {}
 
     for name, dataset in loader_datasets.items():
@@ -577,6 +609,7 @@ def create_msp_loaders(
             ),
         )
 
+    mark('DataLoader creation')
     return {
         # 保留原始数据集，兼容 Diagnostics。
         "datasets": datasets,

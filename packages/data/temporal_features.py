@@ -135,7 +135,9 @@ def build_temporal_features(batch, window=3, groups=None):
         w = obs[:, a : t + 1]
         count = w.sum(1)
         mean = x[:, a : t + 1].sum(1) / count.clamp_min(1)
-        std = (((x[:, a : t + 1] - mean[:, None]).square() * w).sum(1) / count.clamp_min(1)).sqrt()
+        # 零方差时 sqrt(0) 梯度为 Inf；乘以 (var>0) 使前向仍为 0 且反传有限。
+        var = ((x[:, a : t + 1] - mean[:, None]).square() * w).sum(1) / count.clamp_min(1)
+        std = torch.sqrt(var.clamp_min(0) + 1e-12) * (var > 0).to(dtype=var.dtype)
         age = torch.where(o, torch.zeros_like(gap), gap)
         # 历史治疗时间：对齐后 active[t] 对应真实发生于访视 t-1 的治疗。
         exposure = exposure + torch.where(active[:, t], tx[:, t, -1], 0)

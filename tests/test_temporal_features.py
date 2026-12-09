@@ -81,9 +81,35 @@ def test_padding_cleared():
 
 
 def test_select_columns_roundtrip():
-    names = build_temporal_features(_batch())["names"]
-    # 全开时 names 长度随特征
     full = build_temporal_features(_batch())
     idx, selected, groups = select_temporal_columns(full["names"], None)
     assert selected == full["names"]
     assert sum(len(v) for v in groups.values()) == len(selected)
+
+
+def test_rolling_std_zero_variance_finite_grad():
+    """零方差 rolling_std 输出为 0，且对输入梯度有限。"""
+    batch = _batch(B=1, T=3)
+    # 三次访视同一观测值 → 窗口方差为 0。
+    batch["features"] = torch.ones_like(batch["features"])
+    batch["missing"] = torch.zeros_like(batch["missing"], dtype=torch.bool)
+    batch["pad_mask"] = torch.ones(1, 3, dtype=torch.bool)
+    batch["features"] = batch["features"].detach().requires_grad_(True)
+    out = build_temporal_features(
+        batch,
+        window=3,
+        groups={
+            "elapsed_time": False,
+            "state_change": False,
+            "historical_trend": True,
+            "observation_age": False,
+            "treatment_history": False,
+        },
+    )
+    # rolling_std 列在 rolling_mean 之后。
+    n = len(CLINICAL_FEATURE_KEYS)
+    std_cols = out["values"][..., n : 2 * n]
+    assert torch.allclose(std_cols, torch.zeros_like(std_cols))
+    loss = out["values"].square().sum()
+    grad = torch.autograd.grad(loss, batch["features"])[0]
+    assert torch.isfinite(grad).all()

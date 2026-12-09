@@ -1,0 +1,64 @@
+{
+  "experiment": {
+    "name": "temporal-smoke-v01",
+    "seed": 42,
+    "research_only": true
+  },
+  "data": {
+    "path": "artifacts/msp-v-10000",
+    "max_patients": 64
+  },
+  "model": {
+    "encoder": {
+      "type": "transformer",
+      "num_heads": 4,
+      "num_layers": 2,
+      "ffn_dim": 256,
+      "temporal_features": {
+        "enabled": true,
+        "groups": {
+          "elapsed_time": true,
+          "state_change": true,
+          "historical_trend": true,
+          "observation_age": true,
+          "treatment_history": true
+        },
+        "rolling_window": 3,
+        "projection_dim": 128,
+        "fusion": "gated",
+        "normalization": "train_zscore",
+        "use_validity_mask": true
+      }
+    },
+    "dynamics": {
+      "type": "neural_ode",
+      "step_days": 30
+    },
+    "decoder": {
+      "type": "mlp"
+    }
+  },
+  "observation": {
+    "epochs": 5,
+    "batch_size": 64,
+    "lr": 0.001,
+    "patience": 15,
+    "mask_ratio": 0.2
+  },
+  "dynamics": {
+    "epochs": 5,
+    "batch_size": 64,
+    "lr": 0.001,
+    "patience": 15,
+    "rollout_steps": 3,
+    "latent_cache": true
+  },
+  "loss": {
+    "clinical_weight": 0.1,
+    "time_weight": 0
+  },
+  "runtime": {
+    "device": "auto",
+    "output_root": "artifacts"
+  }
+}

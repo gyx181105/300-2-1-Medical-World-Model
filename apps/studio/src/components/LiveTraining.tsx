@@ -65,6 +65,9 @@ const CONFIG_ORDER = [
   "hidden_dim",
   "latent_dim",
   "input_dim",
+  "temporal_features",
+  "temporal_parameters",
+  "parameters",
   "epochs",
   "batch_size",
   "lr",
@@ -288,7 +291,14 @@ export default function LiveTraining() {
       ? "Completed"
       : (active?.status ?? "—")
 
-  const data = history.map((point) => {
+  const data: Array<
+    Epoch & {
+      gap?: number
+      configured_lr?: number
+      beat_baseline?: number
+      beat_single_step?: number
+    }
+  > = history.map((point) => {
     const train = numeric(point.train_loss)
     const val = numeric(point.val_loss)
     const baseline = numeric(point.val_baseline_mse)
@@ -587,6 +597,17 @@ export default function LiveTraining() {
                 hint="observation reconstruction baseline"
               />
             )}
+            {!dynamics && last?.temporal_features_enabled ? (
+              <Stat
+                label="Gate mean / std"
+                value={`${fmt(last?.gate_mean)} / ${fmt(last?.gate_std)}`}
+                hint={
+                  last?.temporal_coverage != null
+                    ? `temporal coverage ${pct(numeric(last.temporal_coverage))}`
+                    : "from real training history"
+                }
+              />
+            ) : null}
             {dynamics ? (
               <Stat
                 label="Single-step MSE"
@@ -596,8 +617,7 @@ export default function LiveTraining() {
             ) : (
               <Stat
                 label="Best validation"
-                value={fmt(best?.val_loss)}
-                hint={bestEpoch !== undefined ? `epoch ${bestEpoch}` : undefined}
+                value={fmt(best?.val_loss)}                hint={bestEpoch !== undefined ? `epoch ${bestEpoch}` : undefined}
               />
             )}
           </div>

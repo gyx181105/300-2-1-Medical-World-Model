@@ -87,6 +87,22 @@ export default function AlgorithmJobs({ onInspect }: { onInspect?: (id: string) 
     device: "auto",
     data: "msp-v01",
     observation: "",
+    temporal_features: false,
+    temporal_window: 3,
+    temporal_projection_dim: 128,
+    temporal_fusion: "gated",
+    temporal_normalization: "train_zscore",
+    temporal_validity_mask: true,
+    temporal_groups: {
+      elapsed_time: true,
+      state_change: true,
+      historical_trend: true,
+      observation_age: true,
+      treatment_history: true,
+    },
+    num_heads: 4,
+    num_layers: 2,
+    ffn_dim: 256,
   })
   const [selected, setSelected] = useState("")
   const [busy, setBusy] = useState(false)
@@ -174,6 +190,18 @@ export default function AlgorithmJobs({ onInspect }: { onInspect?: (id: string) 
   const gated = dynamics && config.algorithm === "time_gated_residual"
   const ode = dynamics && config.algorithm === "neural_ode"
   const active = jobs.data?.jobs.find((j) => j.status === "running")
+  const temporalGroupDims: Record<keyof typeof config.temporal_groups, number> = {
+    elapsed_time: 1,
+    state_change: 20,
+    historical_trend: 20,
+    observation_age: 10,
+    treatment_history: 2,
+  }
+  const temporalEnabledCount = (
+    Object.entries(config.temporal_groups) as [keyof typeof config.temporal_groups, boolean][]
+  ).reduce((sum, [key, on]) => sum + (on ? temporalGroupDims[key] : 0), 0)
+  const canEnableTemporal =
+    config.stage === "observation" && config.encoder === "transformer"
 
   return (
     <div className="flex flex-col gap-4">
@@ -197,7 +225,24 @@ export default function AlgorithmJobs({ onInspect }: { onInspect?: (id: string) 
           className="space-y-5"
           onSubmit={(e) => {
             e.preventDefault()
-            void action("", config)
+            if (config.temporal_features) {
+              if (!canEnableTemporal) {
+                setError("Temporal enhancement requires observation + transformer")
+                return
+              }
+              if (temporalEnabledCount < 1) {
+                setError("Enable at least one temporal feature group")
+                return
+              }
+              if (config.temporal_projection_dim !== 128) {
+                setError("temporal_projection_dim must be 128")
+                return
+              }
+            }
+            void action("", {
+              ...config,
+              temporal_features: config.temporal_features && canEnableTemporal,
+            })
           }}
         >
           <div className="space-y-3">
@@ -311,6 +356,122 @@ export default function AlgorithmJobs({ onInspect }: { onInspect?: (id: string) 
               </Field>
             </div>
           </div>
+
+          {config.stage === "observation" ? (
+            <div className="space-y-3">
+              <div className="text-[11px] font-semibold tracking-wide muted">
+                TEMPORAL FEATURE ENHANCEMENT
+              </div>
+              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                <Field
+                  label="Enable temporal enhancement"
+                  hint={
+                    canEnableTemporal
+                      ? "Gated fusion after clinical projection"
+                      : "Requires transformer encoder"
+                  }
+                >
+                  <label className="flex items-center gap-2 text-sm">
+                    <input
+                      type="checkbox"
+                      checked={config.temporal_features && canEnableTemporal}
+                      disabled={!canEnableTemporal}
+                      onChange={(e) =>
+                        setConfig({
+                          ...config,
+                          temporal_features: e.target.checked,
+                        })
+                      }
+                    />
+                    Enabled
+                  </label>
+                </Field>
+                <Field label="Rolling window (visits)">
+                  <input
+                    type="number"
+                    min={2}
+                    max={32}
+                    className="control w-full"
+                    disabled={!config.temporal_features || !canEnableTemporal}
+                    value={config.temporal_window}
+                    onChange={(e) =>
+                      setConfig({
+                        ...config,
+                        temporal_window: Number(e.target.value),
+                      })
+                    }
+                  />
+                </Field>
+                <Field label="Normalization">
+                  <select
+                    className="control w-full"
+                    disabled={!config.temporal_features || !canEnableTemporal}
+                    value={config.temporal_normalization}
+                    onChange={(e) =>
+                      setConfig({
+                        ...config,
+                        temporal_normalization: e.target.value,
+                      })
+                    }
+                  >
+                    <option value="train_zscore">Train Z-Score</option>
+                  </select>
+                </Field>
+                <Field label="Fusion">
+                  <select
+                    className="control w-full"
+                    disabled={!config.temporal_features || !canEnableTemporal}
+                    value={config.temporal_fusion}
+                    onChange={(e) =>
+                      setConfig({
+                        ...config,
+                        temporal_fusion: e.target.value,
+                      })
+                    }
+                  >
+                    <option value="gated">Gated Fusion</option>
+                  </select>
+                </Field>
+                <Field label="Enabled feature count">
+                  <div className="control flex items-center text-sm tabular-nums">
+                    {config.temporal_features && canEnableTemporal
+                      ? temporalEnabledCount
+                      : 0}{" "}
+                    / 53
+                  </div>
+                </Field>
+              </div>
+              <div className="flex flex-wrap gap-3 text-sm">
+                {(
+                  [
+                    ["elapsed_time", "Elapsed time (1)"],
+                    ["state_change", "State change (20)"],
+                    ["historical_trend", "Historical trend (20)"],
+                    ["observation_age", "Observation age (10)"],
+                    ["treatment_history", "Treatment history (2)"],
+                  ] as const
+                ).map(([key, label]) => (
+                  <label key={key} className="flex items-center gap-2">
+                    <input
+                      type="checkbox"
+                      disabled={!config.temporal_features || !canEnableTemporal}
+                      checked={config.temporal_groups[key]}
+                      onChange={(e) =>
+                        setConfig({
+                          ...config,
+                          temporal_groups: {
+                            ...config.temporal_groups,
+                            [key]: e.target.checked,
+                          },
+                        })
+                      }
+                    />
+                    {label}
+                  </label>
+                ))}
+              </div>
+            </div>
+          ) : null}
 
           <div className="space-y-3">
             <div className="text-[11px] font-semibold tracking-wide muted">

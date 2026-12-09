@@ -43,6 +43,11 @@ from packages.world_model.dynamics_model import DynamicsModel
 from packages.world_model.observation import (
     ObservationModel,
 )
+from packages.data.temporal_features import (
+    TEMPORAL_GROUP_LABELS_ZH,
+    build_temporal_features,
+)
+from packages.data.temporal_normalizer import TemporalFeatureNormalizer
 from packages.training.io import save_json
 
 
@@ -105,6 +110,9 @@ def train_epoch(
 
     total_squared_error = 0.0
     total_count = 0
+    gate_means = []
+    gate_stds = []
+    coverages = []
 
     for batch in loader:
 
@@ -118,8 +126,9 @@ def train_epoch(
         )
 
         # 与 MWM-D 一致：当前状态仅接收此前访视的治疗。
+        aligned = DynamicsModel.align_history(batch)
         output = model(
-            DynamicsModel.align_history(batch),
+            aligned,
             mask_ratio=mask_ratio,
         )
 
@@ -153,15 +162,26 @@ def train_epoch(
         )
 
         total_count += count
+        if "gate_mean" in output:
+            gate_means.append(output["gate_mean"])
+            gate_stds.append(output["gate_std"])
+        if "temporal_coverage" in output:
+            coverages.append(output["temporal_coverage"])
 
     if total_count == 0:
         raise RuntimeError(
             "本轮训练没有有效监督目标"
         )
 
-    return (
-        total_squared_error / total_count
-    )
+    metrics = {
+        "loss": total_squared_error / total_count,
+    }
+    if gate_means:
+        metrics["gate_mean"] = sum(gate_means) / len(gate_means)
+        metrics["gate_std"] = sum(gate_stds) / len(gate_stds)
+    if coverages:
+        metrics["temporal_coverage"] = sum(coverages) / len(coverages)
+    return metrics
 
 
 # ============================================================
@@ -498,6 +518,37 @@ def main():
         action="store_true",
         help="在训练开始时说明流程；每轮仍只打印一行状态",
     )
+    parser.add_argument(
+        "--temporal-features",
+        type=int,
+        default=0,
+        choices=[0, 1],
+        help="启用时间特征增强（仅 transformer）",
+    )
+    parser.add_argument("--temporal-window", type=int, default=3)
+    parser.add_argument("--temporal-projection-dim", type=int, default=128)
+    parser.add_argument("--temporal-fusion", choices=["gated"], default="gated")
+    parser.add_argument(
+        "--temporal-normalization",
+        choices=["train_zscore"],
+        default="train_zscore",
+    )
+    parser.add_argument(
+        "--temporal-groups",
+        default="",
+        help="JSON object of temporal feature group toggles",
+    )
+    parser.add_argument(
+        "--temporal-validity-mask",
+        dest="temporal_validity_mask",
+        action="store_true",
+        default=True,
+    )
+    parser.add_argument(
+        "--no-temporal-validity-mask",
+        dest="temporal_validity_mask",
+        action="store_false",
+    )
     args = parser.parse_args()
     started = time.perf_counter()
     print("[01 初始化] MWM-O：联合训练 Encoder + Decoder", flush=True)
@@ -608,6 +659,28 @@ def main():
         print("Time Embedding   : Enabled")
         print("Dropout          : 0.1")
 
+    temporal_groups = None
+    if args.temporal_groups:
+        temporal_groups = json.loads(args.temporal_groups)
+        if not isinstance(temporal_groups, dict):
+            parser.error("--temporal-groups 必须是 JSON object")
+    if args.temporal_features:
+        if args.encoder != "transformer":
+            parser.error("时间特征增强仅支持 --encoder transformer")
+        if args.temporal_window < 2:
+            parser.error("--temporal-window 必须 >= 2")
+        if args.temporal_projection_dim != 128:
+            parser.error("--temporal-projection-dim 必须为 128")
+        encoder_config["temporal_features"] = {
+            "enabled": True,
+            "groups": temporal_groups or {},
+            "rolling_window": args.temporal_window,
+            "projection_dim": args.temporal_projection_dim,
+            "fusion": args.temporal_fusion,
+            "normalization": args.temporal_normalization,
+            "use_validity_mask": args.temporal_validity_mask,
+        }
+
     # ========================================================
     # 创建 Observation Model
     # ========================================================
@@ -620,6 +693,67 @@ def main():
             "type": args.decoder,
         },
     ).to(device)
+
+    # --------------------------------------------------------
+    # 训练集拟合时间特征标准化（不含人工遮蔽；前向时遮蔽后重算）
+    # --------------------------------------------------------
+    if model.temporal_config["enabled"]:
+        cfg = model.temporal_config
+        enabled_labels = [
+            TEMPORAL_GROUP_LABELS_ZH[name]
+            for name, on in cfg["groups"].items()
+            if on
+        ]
+        print("[时间特征增强] 已启用", flush=True)
+        print(
+            "[时间特征增强] 启用分组：" + "、".join(enabled_labels),
+            flush=True,
+        )
+        print(f"[时间特征增强] 输入维度：{cfg['temporal_dim']}", flush=True)
+        print(f"[时间特征增强] 投影维度：{cfg['projection_dim']}", flush=True)
+        print("[时间特征增强] 标准化：Train Z-Score", flush=True)
+        print("[时间特征增强] 融合算法：Gated Fusion", flush=True)
+        print("[时间特征增强] 人工遮蔽后动态构造：已启用", flush=True)
+
+        # 先跑一个空 batch 结构拿 names，再流式拟合。
+        probe = DynamicsModel.align_history(
+            move_batch(next(iter(loaders["train"])), device)
+        )
+        probe_features = build_temporal_features(
+            {
+                **probe,
+                "features": probe["features"].masked_fill(
+                    probe["missing"].bool()
+                    | (~probe["pad_mask"].bool()).unsqueeze(-1),
+                    0.0,
+                ),
+            },
+            window=cfg["rolling_window"],
+            groups=cfg["groups"],
+        )
+        temporal_normalizer = TemporalFeatureNormalizer(probe_features["names"])
+
+        def _train_temporal_batches():
+            for batch in loaders["train"]:
+                aligned = DynamicsModel.align_history(move_batch(batch, device))
+                missing = aligned["missing"].bool() | (
+                    ~aligned["pad_mask"].bool()
+                ).unsqueeze(-1)
+                feat = build_temporal_features(
+                    {
+                        **aligned,
+                        "features": aligned["features"].masked_fill(missing, 0.0),
+                        "missing": missing,
+                    },
+                    window=cfg["rolling_window"],
+                    groups=cfg["groups"],
+                )
+                yield feat["values"].cpu(), feat["valid"].cpu()
+
+        temporal_normalizer.fit_batches(_train_temporal_batches())
+        model.set_temporal_normalizer(temporal_normalizer)
+    else:
+        print("[时间特征增强] 未启用", flush=True)
 
     print("\nMODEL ARCHITECTURE")
     print("-" * 65)
@@ -638,6 +772,19 @@ def main():
         for p in model.parameters()
         if p.requires_grad
     )
+    temporal_parameters = 0
+    if model.temporal_config["enabled"]:
+        adapter = getattr(model.encoder, "temporal_adapter", None)
+        fusion = getattr(model.encoder, "temporal_fusion", None)
+        for module in (adapter, fusion):
+            if module is not None:
+                temporal_parameters += sum(
+                    p.numel() for p in module.parameters() if p.requires_grad
+                )
+        print(
+            f"[时间特征增强] 新增可训练参数：{temporal_parameters}",
+            flush=True,
+        )
 
     if dataset_sha256(
         args.data,
@@ -673,6 +820,8 @@ def main():
         "seed": args.seed,
         "device": str(device),
         "parameters": parameters,
+        "temporal_parameters": temporal_parameters,
+        "temporal_features": model.temporal_config,
     }
 
     save_json(
@@ -732,13 +881,14 @@ def main():
     ):
 
         epoch_started = time.perf_counter()
-        train_loss = train_epoch(
+        train_metrics = train_epoch(
             model,
             loaders["train"],
             optimizer,
             device,
             args.mask_ratio,
         )
+        train_loss = train_metrics["loss"]
 
         val = evaluate(
             model,
@@ -764,19 +914,24 @@ def main():
             best_epoch = epoch
             stale_epochs = 0
 
+            payload = {
+                "model_state": (
+                    model.state_dict()
+                ),
+                "normalizer": (
+                    normalizer.state_dict()
+                ),
+                "config": config,
+                "epoch": epoch,
+                "val_loss": val_loss,
+            }
+            if model.temporal_normalizer is not None:
+                payload["temporal_normalizer_state"] = (
+                    model.temporal_normalizer.state_dict()
+                )
             # 保存验证集最优权重。
             torch.save(
-                {
-                    "model_state": (
-                        model.state_dict()
-                    ),
-                    "normalizer": (
-                        normalizer.state_dict()
-                    ),
-                    "config": config,
-                    "epoch": epoch,
-                    "val_loss": val_loss,
-                },
+                payload,
                 args.out / "best.pt",
             )
 
@@ -784,7 +939,7 @@ def main():
 
             stale_epochs += 1
 
-        history.append({
+        row = {
             "epoch": epoch,
             "train_loss": train_loss,
             "val_loss": val_loss,
@@ -792,7 +947,16 @@ def main():
                 val["baseline_mse"]
             ),
             "best": improved,
-        })
+            "temporal_features_enabled": bool(
+                model.temporal_config.get("enabled")
+            ),
+        }
+        if "gate_mean" in train_metrics:
+            row["gate_mean"] = train_metrics["gate_mean"]
+            row["gate_std"] = train_metrics["gate_std"]
+        if "temporal_coverage" in train_metrics:
+            row["temporal_coverage"] = train_metrics["temporal_coverage"]
+        history.append(row)
 
         atomic_json(
             args.out / "history.json",
@@ -833,23 +997,34 @@ def main():
     model.load_state_dict(
         checkpoint["model_state"]
     )
+    if checkpoint.get("temporal_normalizer_state") is not None:
+        model.set_temporal_normalizer(
+            TemporalFeatureNormalizer.from_state_dict(
+                checkpoint["temporal_normalizer_state"]
+            )
+        )
 
     model.to(device)
 
     # 单独保存 Encoder，
     # 供 MWM-D 及后续联合训练使用。
-    torch.save(
-        {
-            "encoder_state": {
-                key: value.detach().cpu()
-                for key, value
-                in model.encoder.state_dict().items()
-            },
-            "normalizer": (
-                normalizer.state_dict()
-            ),
-            "config": config,
+    encoder_payload = {
+        "encoder_state": {
+            key: value.detach().cpu()
+            for key, value
+            in model.encoder.state_dict().items()
         },
+        "normalizer": (
+            normalizer.state_dict()
+        ),
+        "config": config,
+    }
+    if model.temporal_normalizer is not None:
+        encoder_payload["temporal_normalizer_state"] = (
+            model.temporal_normalizer.state_dict()
+        )
+    torch.save(
+        encoder_payload,
         args.out / "encoder.pt",
     )
 

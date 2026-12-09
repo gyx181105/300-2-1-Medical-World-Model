@@ -104,6 +104,9 @@ class TemporalTransformerEncoder(nn.Module):
         num_heads: int = 4,
         num_layers: int = 2,
         ffn_dim: int = 256,
+        temporal_dim: int | None = None,
+        temporal_projection_dim: int | None = None,
+        temporal_fusion: str = "gated",
     ):
         super().__init__()
 
@@ -114,6 +117,7 @@ class TemporalTransformerEncoder(nn.Module):
 
         self.hidden_dim = hidden_dim
         self.latent_dim = latent_dim
+        self.temporal_dim = temporal_dim
 
         # ----------------------------------------------------
         # Step 1：临床输入投影
@@ -123,6 +127,28 @@ class TemporalTransformerEncoder(nn.Module):
             nn.Linear(input_dim, hidden_dim),
             nn.LayerNorm(hidden_dim),
         )
+
+        # ----------------------------------------------------
+        # Step 1b：可选时间特征增强（复用 clinical projection，避免重复投影）
+        # ----------------------------------------------------
+        self.temporal_adapter = None
+        self.temporal_fusion = None
+        if temporal_dim is not None and temporal_dim > 0:
+            from packages.world_model.temporal_adapter import (
+                build_temporal_enhancement,
+            )
+
+            proj = temporal_projection_dim or hidden_dim
+            if proj != hidden_dim:
+                raise ValueError(
+                    "时间投影维必须与 hidden_dim 一致以便门控融合"
+                )
+            self.temporal_adapter, self.temporal_fusion = build_temporal_enhancement(
+                temporal_dim=temporal_dim,
+                projection_dim=proj,
+                dropout=dropout,
+                fusion=temporal_fusion,
+            )
 
         # ----------------------------------------------------
         # Step 2：连续时间编码
@@ -199,6 +225,8 @@ class TemporalTransformerEncoder(nn.Module):
         *,
         delta_t: torch.Tensor,
         pad_mask: torch.Tensor,
+        temporal_values: torch.Tensor | None = None,
+        temporal_valid: torch.Tensor | None = None,
     ):
 
         batch_size, sequence_length, _ = x_in.shape
@@ -234,6 +262,22 @@ class TemporalTransformerEncoder(nn.Module):
         clinical_embedding = self.input_projection(
             x_in
         )
+
+        # Step 1b：时间特征门控融合（若启用）。
+        if self.temporal_adapter is not None:
+            if temporal_values is None or temporal_valid is None:
+                raise ValueError("时间增强已启用，必须提供 temporal_values / temporal_valid")
+            temporal_embedding = self.temporal_adapter(
+                temporal_values,
+                temporal_valid,
+                pad_mask,
+            )
+            clinical_embedding = self.temporal_fusion(
+                clinical_embedding,
+                temporal_embedding,
+            )
+        elif temporal_values is not None or temporal_valid is not None:
+            raise ValueError("当前 Encoder 未启用时间增强，却收到了时间特征输入")
 
         # Step 2：构建时间向量。
         time_embedding = self.time_embedding(

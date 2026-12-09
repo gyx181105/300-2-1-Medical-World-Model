@@ -25,6 +25,14 @@ LOCK = threading.RLock()
 PROCESSES = {}
 
 
+class TemporalGroups(BaseModel):
+    elapsed_time: bool = True
+    state_change: bool = True
+    historical_trend: bool = True
+    observation_age: bool = True
+    treatment_history: bool = True
+
+
 class JobConfig(BaseModel):
     stage: Literal["observation", "dynamics"] = "dynamics"
     encoder: Literal["gru", "mlp", "lstm", "transformer", "dual_axis_transformer", "multiscale_transformer"] = "gru"
@@ -44,6 +52,16 @@ class JobConfig(BaseModel):
     device: Literal["auto", "cpu", "mps", "cuda"] = "auto"
     data: str = "msp-v01"
     observation: str = "mwm-o-v01"
+    temporal_features: bool = False
+    temporal_window: int = Field(3, ge=2, le=32)
+    temporal_projection_dim: int = Field(128, ge=1, le=512)
+    temporal_fusion: Literal["gated"] = "gated"
+    temporal_normalization: Literal["train_zscore"] = "train_zscore"
+    temporal_validity_mask: bool = True
+    temporal_groups: TemporalGroups = Field(default_factory=TemporalGroups)
+    num_heads: int = Field(4, ge=1, le=32)
+    num_layers: int = Field(2, ge=1, le=16)
+    ffn_dim: int = Field(256, ge=1, le=4096)
 
 
 def source(name):
@@ -469,6 +487,15 @@ def create(config: JobConfig):
         observation = source(config.observation)
         if not (observation / "best.pt").is_file():
             raise HTTPException(400, "Observation checkpoint missing")
+    if config.temporal_features:
+        if config.stage != "observation":
+            raise HTTPException(400, "Temporal features apply to observation training")
+        if config.encoder != "transformer":
+            raise HTTPException(400, "Temporal features require transformer encoder")
+        if config.temporal_projection_dim != 128:
+            raise HTTPException(400, "temporal_projection_dim must be 128")
+        if not any(config.temporal_groups.model_dump().values()):
+            raise HTTPException(400, "Enable at least one temporal feature group")
     with LOCK:
         job = {"id": ("mwm-o-job-" if config.stage == "observation" else "mwm-d-job-") + uuid.uuid4().hex, "status": "created",
                "config": config.model_dump()}
@@ -502,6 +529,26 @@ def launch_job(job):
     common = {"epochs", "batch_size", "lr", "patience", "device"}
     if c.stage == "observation":
         keys = common | {"encoder", "decoder", "mask_ratio"}
+        if c.encoder in {"transformer", "dual_axis_transformer", "multiscale_transformer"}:
+            cmd.extend([
+                "--num-heads", str(c.num_heads),
+                "--num-layers", str(c.num_layers),
+                "--ffn-dim", str(c.ffn_dim),
+            ])
+        if c.temporal_features:
+            cmd.extend([
+                "--temporal-features", "1",
+                "--temporal-window", str(c.temporal_window),
+                "--temporal-projection-dim", str(c.temporal_projection_dim),
+                "--temporal-fusion", c.temporal_fusion,
+                "--temporal-normalization", c.temporal_normalization,
+                "--temporal-groups", json.dumps(c.temporal_groups.model_dump(), separators=(",", ":")),
+            ])
+            cmd.append(
+                "--temporal-validity-mask"
+                if c.temporal_validity_mask
+                else "--no-temporal-validity-mask"
+            )
     else:
         obs = source(c.observation)
         cmd.extend(["--observation", str(obs)])

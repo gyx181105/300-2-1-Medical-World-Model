@@ -91,10 +91,10 @@ function TemporalFeatures({dataset}:{dataset:string}) {
   const [window,setWindow]=useState(3)
   const q=useQuery({queryKey:["temporal",dataset,window],queryFn:()=>get<{visits:number;rows:{feature:string;count:number;coverage:number;mean:number|null;std:number|null}[]}>("/api/v1/features/temporal?dataset="+encodeURIComponent(dataset)+"&window="+window),enabled:false,retry:false})
   return <section className="space-y-3 rounded-lg border p-4">
-    <h2 className="font-medium">时间特征构造 · FE-007</h2>
-    <p className="text-xs text-muted-foreground">仅当前及历史观测；训练集诊断，尚未启用模型输入。窗口按访视次数计算。</p>
-    <div className="flex gap-2"><select disabled={q.isFetching} className="rounded border bg-background p-2" value={window} onChange={e=>setWindow(Number(e.target.value))}>{[2,3,5,8,12].map(n=><option key={n} value={n}>{n} 次访视</option>)}</select><button disabled={q.isFetching} className="rounded border px-3" onClick={()=>q.refetch()}>计算时间特征</button></div>
-    {q.isFetching&&<p>正在计算…</p>}{q.isError&&<p>计算失败：{String(q.error)}</p>}
-    {q.data&&<><p className="text-sm">候选特征 {q.data.rows.length} · 训练访视 {q.data.visits.toLocaleString()}</p><div className="max-h-96 overflow-auto"><table className="w-full text-left text-xs"><thead><tr>{["特征","有效数","覆盖率","均值","标准差"].map(k=><th key={k} className="p-2">{k}</th>)}</tr></thead><tbody>{q.data.rows.map(r=><tr key={r.feature} className="border-t"><td className="p-2">{r.feature}</td><td>{r.count}</td><td>{pct(r.coverage)}</td><td>{fmt(r.mean)}</td><td>{fmt(r.std)}</td></tr>)}</tbody></table></div></>}
+    <h2 className="font-medium">Temporal feature construction · FE-007</h2>
+    <p className="text-xs text-muted-foreground">Current and historical observations only; training-set diagnosis. Window is visit count.</p>
+    <div className="flex gap-2"><select disabled={q.isFetching} className="rounded border bg-background p-2" value={window} onChange={e=>setWindow(Number(e.target.value))}>{[2,3,5,8,12].map(n=><option key={n} value={n}>{n} visits</option>)}</select><button disabled={q.isFetching} className="rounded border px-3" onClick={()=>q.refetch()}>Compute temporal features</button></div>
+    {q.isFetching&&<p>Computing…</p>}{q.isError&&<p>Failed: {String(q.error)}</p>}
+    {q.data&&<><p className="text-sm">Candidate features {q.data.rows.length} · training visits {q.data.visits.toLocaleString()}</p><div className="max-h-96 overflow-auto"><table className="w-full text-left text-xs"><thead><tr>{["Feature","Count","Coverage","Mean","Std"].map(k=><th key={k} className="p-2">{k}</th>)}</tr></thead><tbody>{q.data.rows.map(r=><tr key={r.feature} className="border-t"><td className="p-2">{r.feature}</td><td>{r.count}</td><td>{pct(r.coverage)}</td><td>{fmt(r.mean)}</td><td>{fmt(r.std)}</td></tr>)}</tbody></table></div></>}
   </section>
 }

@@ -105,6 +105,23 @@ class DynamicsModel(nn.Module):
             checkpoint["model_state"]
         )
 
+        temporal_state = checkpoint.get("temporal_normalizer_state")
+        temporal_cfg = (config.get("encoder_config") or {}).get("temporal_features") or {}
+        if temporal_cfg.get("enabled"):
+            if temporal_state is None:
+                raise ValueError(
+                    "增强版 MWM-O checkpoint 缺少 temporal_normalizer_state"
+                )
+            from packages.data.temporal_normalizer import TemporalFeatureNormalizer
+
+            observation.set_temporal_normalizer(
+                TemporalFeatureNormalizer.from_state_dict(temporal_state)
+            )
+        elif temporal_state is not None:
+            raise ValueError(
+                "checkpoint 含 temporal_normalizer_state，但配置未启用时间增强"
+            )
+
         return cls(
             observation=observation,
             hidden_dim=hidden_dim,

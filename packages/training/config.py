@@ -81,6 +81,28 @@ class DataConfig(StrictConfig):
 # 4. 模型架构配置
 # ============================================================
 
+class TemporalFeatureGroupsConfig(StrictConfig):
+
+    elapsed_time: bool = True
+    state_change: bool = True
+    historical_trend: bool = True
+    observation_age: bool = True
+    treatment_history: bool = True
+
+
+class TemporalFeaturesConfig(StrictConfig):
+
+    enabled: bool = False
+    groups: TemporalFeatureGroupsConfig = Field(
+        default_factory=TemporalFeatureGroupsConfig
+    )
+    rolling_window: int = Field(default=3, ge=2)
+    projection_dim: int = Field(default=128, ge=1)
+    fusion: Literal["gated"] = "gated"
+    normalization: Literal["train_zscore"] = "train_zscore"
+    use_validity_mask: bool = True
+
+
 class EncoderConfig(StrictConfig):
 
     type: Literal[
@@ -93,6 +115,9 @@ class EncoderConfig(StrictConfig):
     num_heads: int = Field(default=4, ge=1)
     num_layers: int = Field(default=2, ge=1)
     ffn_dim: int = Field(default=256, ge=1)
+    temporal_features: TemporalFeaturesConfig = Field(
+        default_factory=TemporalFeaturesConfig
+    )
 
 
 class DecoderConfig(StrictConfig):
@@ -396,6 +421,32 @@ def build_observation_args(
         if 128 % encoder.num_heads:
             raise ValueError("128 must be divisible by num_heads")
         args.extend(["--num-heads", str(encoder.num_heads), "--num-layers", str(encoder.num_layers), "--ffn-dim", str(encoder.ffn_dim)])
+    temporal = config.model.encoder.temporal_features
+    if temporal.enabled:
+        if config.model.encoder.type != "transformer":
+            raise ValueError("temporal_features.enabled 仅支持 transformer encoder")
+        if temporal.projection_dim != 128:
+            raise ValueError("projection_dim 必须为 128")
+        if not any(temporal.groups.model_dump().values()):
+            raise ValueError("时间增强已启用，但所有特征分组均关闭")
+        args.extend([
+            "--temporal-features",
+            "1",
+            "--temporal-window",
+            str(temporal.rolling_window),
+            "--temporal-projection-dim",
+            str(temporal.projection_dim),
+            "--temporal-fusion",
+            temporal.fusion,
+            "--temporal-normalization",
+            temporal.normalization,
+            "--temporal-groups",
+            json.dumps(temporal.groups.model_dump(), separators=(",", ":")),
+        ])
+        if temporal.use_validity_mask:
+            args.append("--temporal-validity-mask")
+        else:
+            args.append("--no-temporal-validity-mask")
     return args
 
 

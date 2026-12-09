@@ -101,6 +101,24 @@ def build_encoder(
     # Transformer 独有的网络参数。
     if kind in {"transformer", "dual_axis_transformer", "multiscale_transformer"}:
         extra = {} if kind == "transformer" else {"feature_dim": config.get("feature_dim"), "scales": config.get("scales")}
+        temporal = config.get("temporal_features") or {}
+        if temporal.get("enabled"):
+            if kind != "transformer":
+                raise ValueError(
+                    f"时间特征增强目前仅支持 transformer，当前 encoder={kind}"
+                )
+            temporal_dim = temporal.get("temporal_dim")
+            if not temporal_dim:
+                raise ValueError("temporal_features.enabled 时必须提供 temporal_dim")
+            extra.update(
+                {
+                    "temporal_dim": int(temporal_dim),
+                    "temporal_projection_dim": int(
+                        temporal.get("projection_dim", hidden_dim)
+                    ),
+                    "temporal_fusion": temporal.get("fusion", "gated"),
+                }
+            )
 
         return encoder_class(
             input_dim=input_dim, # 输入维度 input_dim: int,
@@ -111,6 +129,12 @@ def build_encoder(
             num_layers=config.get("num_layers", 2), # 层数 num_layers: int = 2,
             **extra,
             ffn_dim=config.get("ffn_dim", 256), # 前馈神经网络的维度 ffn_dim: int = 256,
+        )
+
+    temporal = (config or {}).get("temporal_features") or {}
+    if temporal.get("enabled"):
+        raise ValueError(
+            f"时间特征增强目前仅支持 transformer，当前 encoder={kind}"
         )
 
     # 保留原有算法的构建方式。

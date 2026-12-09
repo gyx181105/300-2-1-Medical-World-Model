@@ -310,37 +310,38 @@ class MWMTrainingConfig(StrictConfig):
     )
 
     @property
-    def observation_dir(self) -> Path:
-        """
-        保留 mwm-o-* 命名规范，
-        兼容现有实验产物结构。
-        """
-
-        return (
-            self.runtime.output_root
-            / f"mwm-o-{self.experiment.name}"
-        )
-
-    @property
-    def dynamics_dir(self) -> Path:
-        """
-        保留 mwm-d-* 命名规范，
-        兼容现有 Algorithm Lab 的扫描逻辑。
-        """
-
-        return (
-            self.runtime.output_root
-            / f"mwm-d-{self.experiment.name}"
-        )
-
-    @property
     def experiment_dir(self) -> Path:
+        """Per-experiment bundle: observation / dynamics / meta."""
 
         return (
             self.runtime.output_root
             / "experiments"
             / self.experiment.name
         )
+
+    @property
+    def observation_dir(self) -> Path:
+        """Observation weights live under experiments/{name}/observation.
+
+        Logical id remains mwm-o-{name} for Studio / reports.
+        """
+
+        return self.experiment_dir / "observation"
+
+    @property
+    def dynamics_dir(self) -> Path:
+        """Dynamics weights live under experiments/{name}/dynamics.
+
+        Logical id remains mwm-d-{name} for Studio / reports.
+        """
+
+        return self.experiment_dir / "dynamics"
+
+    @property
+    def experiment_meta_dir(self) -> Path:
+        """Training invocation metadata (status / resolved config)."""
+
+        return self.experiment_dir / "meta"
 
 
 # ============================================================

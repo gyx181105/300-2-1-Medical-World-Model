@@ -5,9 +5,9 @@ import { defineConfig } from "vite"
 import react from "@vitejs/plugin-react"
 import tailwindcss from "@tailwindcss/vite"
 
-/** Active synthetic cohort for Patient Course (must exist under artifacts/). */
+/** Active synthetic cohort for Patient Course (must exist under artifacts/raw/). */
 const MSP_DATASET = "msp-v-10000"
-const mspRoot = path.resolve(import.meta.dirname, `../../artifacts/${MSP_DATASET}`)
+const mspRoot = path.resolve(import.meta.dirname, `../../artifacts/raw/${MSP_DATASET}`)
 const mspMount = `/${MSP_DATASET}`
 
 function serveMspDataset(middlewares: Connect.Server): void {

@@ -18,6 +18,7 @@ from typing import Literal
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 from apps.back.routes.training_runs import ARTIFACTS_DIR, PROJECT_ROOT
+from packages.training.artifact_paths import iter_stage_run_dirs, resolve_run_dir
 
 router = APIRouter(prefix="/api/v1/algorithm-jobs", tags=["Algorithm Jobs"])
 ROOT = ARTIFACTS_DIR / ".algorithm-jobs"
@@ -65,12 +66,39 @@ class JobConfig(BaseModel):
 
 
 def source(name):
-    if not re.fullmatch(r"[A-Za-z0-9_-]+", name):
+    """Resolve a run checkpoint dir or a dataset path under artifacts/."""
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+", name):
         raise HTTPException(400, "Invalid source ID")
-    path = ARTIFACTS_DIR / name
-    if path.is_symlink() or not path.is_dir():
-        raise HTTPException(400, "Source directory unavailable")
-    return path
+    path = resolve_run_dir(ARTIFACTS_DIR, name)
+    if path is not None:
+        return path
+
+    root = ARTIFACTS_DIR.resolve()
+    candidates: list[Path] = []
+    if name.endswith(".pt"):
+        candidates.append(ARTIFACTS_DIR / "datasets" / name)
+    else:
+        candidates.extend(
+            [
+                ARTIFACTS_DIR / "datasets" / f"{name}.pt",
+                ARTIFACTS_DIR / "datasets" / name,
+                ARTIFACTS_DIR / "raw" / name,
+                ARTIFACTS_DIR / name,
+            ]
+        )
+
+    for candidate in candidates:
+        if candidate.is_symlink():
+            continue
+        try:
+            resolved = candidate.resolve()
+        except OSError:
+            continue
+        if not resolved.is_relative_to(root):
+            continue
+        if resolved.is_dir() or resolved.is_file():
+            return resolved
+    raise HTTPException(400, "Source directory unavailable")
 
 
 def record_path(job_id):
@@ -182,14 +210,12 @@ def load(job_id):
 @router.get("/observations")
 def observations():
     runs = []
-    for path in sorted(ARTIFACTS_DIR.glob("mwm-o-*")):
-        if path.is_symlink() or not path.is_dir():
-            continue
+    for run_id, path in iter_stage_run_dirs(ARTIFACTS_DIR, "observation"):
         try:
             config = json.loads((path / "config.json").read_text())
             report = json.loads((path / "evaluation.json").read_text())
             if config.get("model") == report.get("model") == "MWM-O" and (path / "best.pt").is_file():
-                runs.append({"id": path.name, "config": config, "report": report})
+                runs.append({"id": run_id, "config": config, "report": report})
         except (OSError, ValueError, AttributeError):
             continue
     return {"runs": runs}
@@ -206,19 +232,32 @@ class BenchmarkConfig(BaseModel):
 @router.get("/benchmark/sources")
 def benchmark_sources():
     runs, datasets = [], []
-    for path in sorted(ARTIFACTS_DIR.iterdir()) if ARTIFACTS_DIR.is_dir() else []:
-        if path.is_symlink() or not path.is_dir():
-            continue
-        if (path / "manifest.json").is_file():
-            datasets.append(path.name)
-        try:
-            c = json.loads((path / "config.json").read_text())
-            if c.get("model") in ("MWM-O", "MWM-D") and (path / "best.pt").is_file() and (path / "evaluation.json").is_file():
-                runs.append({"id": path.name, "stage": "observation" if c["model"] == "MWM-O" else "dynamics",
-                             "encoder": c.get("encoder_config"), "decoder": c.get("decoder_config"),
-                             "checkpoint_modified_at": datetime.fromtimestamp((path / "best.pt").stat().st_mtime, timezone.utc).isoformat()})
-        except (OSError, ValueError, AttributeError):
-            continue
+    if ARTIFACTS_DIR.is_dir():
+        for folder in (ARTIFACTS_DIR, ARTIFACTS_DIR / "raw"):
+            if not folder.is_dir() or folder.is_symlink():
+                continue
+            for path in sorted(folder.iterdir()):
+                if path.is_symlink() or not path.is_dir():
+                    continue
+                if (path / "manifest.json").is_file():
+                    datasets.append(path.name)
+        datasets_root = ARTIFACTS_DIR / "datasets"
+        if datasets_root.is_dir() and not datasets_root.is_symlink():
+            for path in sorted(datasets_root.glob("*.pt")):
+                if path.is_file() and not path.is_symlink():
+                    datasets.append(path.stem)
+        for stage, model in (("observation", "MWM-O"), ("dynamics", "MWM-D")):
+            for run_id, path in iter_stage_run_dirs(ARTIFACTS_DIR, stage):
+                try:
+                    c = json.loads((path / "config.json").read_text())
+                    if c.get("model") == model and (path / "best.pt").is_file() and (path / "evaluation.json").is_file():
+                        runs.append({"id": run_id, "stage": stage,
+                                     "encoder": c.get("encoder_config"), "decoder": c.get("decoder_config"),
+                                     "checkpoint_modified_at": datetime.fromtimestamp((path / "best.pt").stat().st_mtime, timezone.utc).isoformat()})
+                except (OSError, ValueError, AttributeError):
+                    continue
+    # Prefer compiled .pt stem when both raw cohort and dataset share a name.
+    datasets = list(dict.fromkeys(datasets))
     return {"runs": runs, "datasets": datasets}
 
 

@@ -36,7 +36,7 @@ function parseBenchmarkTab(value: string | null): BenchmarkTab {
 function parseReportIds(params: URLSearchParams): string[] {
   const multi = params.get("reports")
   if (multi) {
-    return [...new Set(multi.split(",").map((id) => id.trim()).filter(Boolean))].slice(0, 6)
+    return [...new Set(multi.split(",").map((id) => id.trim()).filter(Boolean))]
   }
   const single = params.get("report")
   return single ? [single] : []
@@ -156,7 +156,6 @@ export default function BenchmarkPage() {
     const ids = (Array.isArray(reports) ? reports : reports ? [reports] : [])
       .map((id) => id.trim())
       .filter(Boolean)
-      .slice(0, 6)
     const nextParams = new URLSearchParams()
     nextParams.set("tab", next)
     if (ids.length === 1) nextParams.set("report", ids[0])
@@ -185,7 +184,9 @@ export default function BenchmarkPage() {
     <header className="flex flex-wrap items-start justify-between gap-3">
       <div>
         <h1 className="text-2xl font-semibold tracking-tight">Benchmark Center</h1>
-        <p className="text-xs text-muted-foreground mt-1">MWM · Experiment comparison · Research only</p>
+        <p className="text-xs text-muted-foreground mt-1">
+          Compare Baseline / Partial / Full · Focus on Dynamics clinical metrics · Research only
+        </p>
       </div>
       {comparisonId ? (
         <Link
@@ -197,7 +198,7 @@ export default function BenchmarkPage() {
       ) : null}
     </header>
     <nav aria-label="Benchmark sections" className="flex flex-wrap items-center gap-2 border-b border-border pb-2">
-      {(["jobs","observation","dynamics","probability","robustness"] as const).map(t=><button key={t} aria-current={tab===t?"page":undefined} onClick={()=>openTab(t)} className={"px-3 py-2 text-sm rounded-md "+(tab===t?"bg-muted font-semibold":"text-muted-foreground hover:bg-muted/50")}>{({jobs:"Run Benchmark",observation:"Observation",dynamics:"Dynamics",probability:"Uncertainty",robustness:"Robustness"})[t]}</button>)}
+      {(["jobs","dynamics","observation","probability","robustness"] as const).map(t=><button key={t} aria-current={tab===t?"page":undefined} onClick={()=>openTab(t)} className={"px-3 py-2 text-sm rounded-md "+(tab===t?"bg-muted font-semibold":"text-muted-foreground hover:bg-muted/50")}>{({jobs:"Run Benchmark",observation:"Observation",dynamics:"Dynamics",probability:"Uncertainty",robustness:"Robustness"})[t]}</button>)}
       <div className="ml-auto flex items-center gap-2">
         <select aria-label="Legacy Benchmark" className="control text-xs" value={tab==="independent"||tab==="experiments"?tab:""} onChange={e=>{const v=e.target.value;if(v==="independent"||v==="experiments")openTab(v)}}>
           <option value="" disabled>Legacy Benchmark</option>
@@ -206,6 +207,13 @@ export default function BenchmarkPage() {
         </select>
       </div>
     </nav>
+    {tab==="jobs"&&(
+      <div className="rounded-md border border-border bg-muted/20 px-3 py-2 text-xs text-muted-foreground">
+        Recommended path: <span className="text-foreground font-medium">Run Benchmark</span> (Dynamics + temporal trio) → then open{" "}
+        <button type="button" className="underline text-foreground" onClick={()=>openTab("dynamics")}>Dynamics</button>
+        {" "}and choose <span className="text-foreground font-medium">Training reports</span> for an immediate comparison.
+      </div>
+    )}
     {(tab==="probability"||tab==="robustness"||tab==="independent"||tab==="experiments")&&<div className="rounded-md border border-border px-3 py-2 text-xs text-muted-foreground">MWM-P evaluation · Existing prediction-model tools. Observation and Dynamics adaptation is not yet available in this section.</div>}
     {tab==="jobs"&&<BenchmarkJobs onReport={(stage,id)=>openTab(stage,id)}/>}
     {tab==="dynamics"&&<DynamicsBenchmark key={reportKey} initialReports={reportIds}/>}

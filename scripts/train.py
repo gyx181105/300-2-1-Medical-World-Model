@@ -501,14 +501,8 @@ def train(
         exist_ok=True,
     )
 
-    # 保存本次调用的原始输入配置。
-    # 使用不同阶段名称，避免单独训练 Dynamics
-    # 时覆盖 Observation 阶段的实验记录。
-    invocation = (
-        "all" if len(stages) == 2 else stages[0]
-    )
-
-    record_dir = experiment_dir / invocation
+    # Metadata for this invocation lives under experiments/{name}/meta.
+    record_dir = config.experiment_meta_dir
 
     if record_dir.exists():
         if force:

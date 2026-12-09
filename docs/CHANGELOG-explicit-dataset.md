@@ -6,7 +6,7 @@
 
 ## 使用
 ```bash
-python -m scripts.prepare_dataset --data artifacts/msp-v-10000 --out artifacts/datasets/msp-v-10000.pt
+python -m scripts.prepare_dataset --data artifacts/raw/msp-v-10000 --out artifacts/datasets/msp-v-10000.pt
 python -u scripts/train.py --config configs/mwm-transformer-ode-mlp-n10000-v01.json
 ```
 原始 JSON 不变，无需重新生成。输出已存在时拒绝覆盖，请使用新版本文件名。

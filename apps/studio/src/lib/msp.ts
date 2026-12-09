@@ -18,7 +18,7 @@ export function mspDatasetLabel() {
 }
 
 export function mspDatasetPath() {
-  return `artifacts/${DATASET}`
+  return `artifacts/raw/${DATASET}`
 }
 
 async function getJson<T>(path: string): Promise<T> {

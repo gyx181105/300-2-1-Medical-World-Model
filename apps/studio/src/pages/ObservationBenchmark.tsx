@@ -9,7 +9,7 @@ type Report = { modified_at?:number; id:string; report:{ split:string; best_epoc
 const fmt=(n:number|null|undefined)=>typeof n==="number"&&Number.isFinite(n)?n.toPrecision(5):"—"
 const colors=["#dc2626","#2563eb","#0d9488","#9333ea","#d97706","#0891b2"]
 export default function ObservationBenchmark({initialReports=[]}:{initialReports?:string[]}){
-  const requested=[...new Set(initialReports.filter(Boolean))].slice(0,6)
+  const requested=[...new Set(initialReports.filter(Boolean))]
   const q=useQuery({queryKey:["observation-benchmark"],queryFn:async()=>{
     const res=await fetch("/api/v1/training/runs/benchmark/observation",{cache:"no-store"})
     if(!res.ok)throw new Error("API "+res.status)
@@ -25,7 +25,7 @@ export default function ObservationBenchmark({initialReports=[]}:{initialReports
   const active=groups.includes(group)?group:(target?.report.provenance.protocol_id??groups[0])
   const available=all.filter(r=>r.report.provenance.protocol_id===active)
   const shortName=(r:Report)=>r.report.config.encoder_config.type+" / "+r.report.config.decoder_config.type+" · "+r.id.slice(-8)
-  const runs=available.filter(r=>(selected??available.slice(0,6).map(v=>v.id)).includes(r.id))
+  const runs=available.filter(r=>(selected??available.map(v=>v.id)).includes(r.id))
   const ratios=["0.1","0.2","0.4"]
   const data=ratios.map(r=>({ratio:Number(r)*100,...Object.fromEntries(runs.map(v=>[v.id,v.report.metrics[r]?.mse])),baseline:runs[0]?.report.metrics[r]?.baseline_mse}))
   const keys=[...new Set(runs.flatMap(r=>Object.keys(r.report.metrics[ratio]?.per_feature??{})))]
@@ -41,7 +41,7 @@ export default function ObservationBenchmark({initialReports=[]}:{initialReports
     </section>
     {!!runs.length&&<>
       <section className="panel overflow-x-auto"><table className="w-full text-xs text-left"><thead><tr>{["Run","Encoder","Decoder","Epoch","MSE","Baseline","Gain","Masked targets","Training data match"].map(k=><th key={k} className="p-3">{k}</th>)}</tr></thead><tbody>{runs.map(r=>{const m=r.report.metrics[ratio];return <tr key={r.id} className="border-t border-border"><td className="p-3" title={r.id}>{shortName(r)}</td><td>{r.report.config.encoder_config.type}</td><td>{r.report.config.decoder_config.type}</td><td>{r.report.best_epoch}</td><td>{fmt(m?.mse)}</td><td>{fmt(m?.baseline_mse)}</td><td>{m?.improvement==null?"—":(m.improvement*100).toFixed(1)+"%"}</td><td>{m?.masked_count}</td><td>{r.report.dataset_content_verified?"Recorded match":"Unverified"}</td></tr>})}</tbody></table></section>
-      <section className="panel p-4"><h3 className="font-semibold">Masking robustness · Normalized MSE</h3><ResponsiveContainer width="100%" height={300}><LineChart data={data}><CartesianGrid vertical={false}/><XAxis dataKey="ratio" unit="%"/><YAxis/><Tooltip/><Legend/>{runs.map((r,i)=><Line key={r.id} dataKey={r.id} name={shortName(r)} stroke={colors[i]}/>)}<Line dataKey="baseline" stroke="#94a3b8" strokeDasharray="4 4"/></LineChart></ResponsiveContainer></section>
+      <section className="panel p-4"><h3 className="font-semibold">Masking robustness · Normalized MSE</h3><ResponsiveContainer width="100%" height={300}><LineChart data={data}><CartesianGrid vertical={false}/><XAxis dataKey="ratio" unit="%"/><YAxis/><Tooltip/><Legend/>{runs.map((r,i)=><Line key={r.id} dataKey={r.id} name={shortName(r)} stroke={colors[i%colors.length]}/>)}<Line dataKey="baseline" stroke="#94a3b8" strokeDasharray="4 4"/></LineChart></ResponsiveContainer></section>
       <section className="panel p-4 overflow-x-auto"><h3 className="font-semibold">Feature reconstruction · NRMSE / raw MAE / count</h3><table className="w-full text-xs text-left"><thead><tr><th className="p-3">Feature</th>{runs.map(r=><th key={r.id} title={r.id}>{shortName(r)}</th>)}</tr></thead><tbody>{keys.map(k=><tr key={k} className="border-t border-border"><td className="p-3">{k}</td>{runs.map(r=>{const f=r.report.metrics[ratio]?.per_feature[k];return <td key={r.id}>{fmt(f?.normalized_rmse)} / {fmt(f?.mae)} / {f?.count??"—"}</td>})}</tr>)}</tbody></table></section>
     </>}
   </div>

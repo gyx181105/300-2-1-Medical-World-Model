@@ -5,7 +5,7 @@
     "research_only": true
   },
   "data": {
-    "path": "artifacts/msp-v-10000",
+    "path": "artifacts/raw/msp-v-10000",
     "max_patients": 64
   },
   "model": {

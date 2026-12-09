@@ -16,15 +16,30 @@ import hashlib
 import json
 import os
 import re
+import shutil
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel, Field
+
+from packages.training.artifact_paths import (
+    experiment_bundle_dir,
+    experiment_name_from_run_id,
+    iter_stage_run_dirs,
+    paired_observation_id,
+    resolve_run_dir,
+)
 
 
 router = APIRouter(
     prefix="/api/v1/training/runs",
     tags=["Training Runs"],
 )
+
+
+class DeleteRunsBody(BaseModel):
+    ids: list[str] = Field(..., min_length=1, max_length=20)
+    include_observation: bool = False
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 
@@ -54,22 +69,14 @@ def read_json(path: Path, default=None):
 
 
 def resolve_run(run_id: str) -> Path:
-    """限制目录访问范围，防止路径穿越。"""
+    """限制目录访问范围，防止路径穿越。支持 experiments/{name}/ 与旧扁平路径。"""
 
-    if not re.fullmatch(
-        r"[A-Za-z0-9_-]+", run_id
-    ):
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", run_id):
         raise HTTPException(400, "Invalid run ID")
 
-    path = (ARTIFACTS_DIR / run_id).resolve()
-
-    if (
-        path.parent != ARTIFACTS_DIR
-        or not path.is_dir()
-        or not (path / "config.json").is_file()
-    ):
+    path = resolve_run_dir(ARTIFACTS_DIR, run_id)
+    if path is None or not (path / "config.json").is_file():
         raise HTTPException(404, "Run not found")
-
     return path
 
 
@@ -134,18 +141,24 @@ def list_runs():
         return {"runs": []}
 
     runs = []
+    seen: set[str] = set()
+
+    for stage in ("observation", "dynamics"):
+        for run_id, path in iter_stage_run_dirs(ARTIFACTS_DIR, stage):
+            if run_id in seen or not (path / "config.json").is_file():
+                continue
+            seen.add(run_id)
+            summary = summarize_run(path)
+            summary["id"] = run_id
+            runs.append(summary)
 
     for path in sorted(ARTIFACTS_DIR.iterdir()):
-
-        if path.is_symlink():
+        if path.is_symlink() or not path.is_dir():
             continue
-
-        if not path.is_dir():
+        if path.name in {"experiments", "datasets", "benchmarks", "raw"} or path.name.startswith("."):
             continue
-
-        if not (path / "config.json").is_file():
+        if path.name in seen or not (path / "config.json").is_file():
             continue
-
         summary = summarize_run(path)
         runs.append(summary)
 
@@ -250,13 +263,63 @@ def experiment_fingerprints(config, splits, algorithm):
     }
 
 
+def _delete_resolved_run_dir(run_id: str, expected_model: str) -> str:
+    path = resolve_run_dir(ARTIFACTS_DIR, run_id)
+    if path is None:
+        raise HTTPException(404, f"Run not found: {run_id}")
+    config = read_json(path / "config.json", {})
+    if not isinstance(config, dict) or config.get("model") != expected_model:
+        raise HTTPException(400, f"Not a {expected_model} run: {run_id}")
+    try:
+        shutil.rmtree(path)
+    except OSError as exc:
+        raise HTTPException(500, f"Unable to delete {run_id}") from exc
+    return run_id
+
+
+def _delete_dynamics_run_dir(run_id: str) -> str:
+    if not run_id.startswith("mwm-d-"):
+        raise HTTPException(400, "Only mwm-d-* dynamics runs can be deleted here")
+    return _delete_resolved_run_dir(run_id, "MWM-D")
+
+
+def _maybe_prune_experiment_bundle(experiment_name: str) -> None:
+    bundle = experiment_bundle_dir(ARTIFACTS_DIR, experiment_name)
+    if not bundle.is_dir() or bundle.is_symlink():
+        return
+    remaining = [p for p in bundle.iterdir() if not p.name.startswith(".")]
+    if remaining:
+        return
+    try:
+        bundle.rmdir()
+    except OSError:
+        pass
+
+
+def _delete_dynamics_benchmark_file(report_id: str) -> str:
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+", report_id):
+        raise HTTPException(400, "Invalid report id")
+    root = (ARTIFACTS_DIR / "benchmarks").resolve()
+    if root.is_symlink() or not root.is_dir():
+        raise HTTPException(404, "Benchmark archive not found")
+    path = (root / f"{report_id}.json").resolve()
+    if path.parent != root or path.is_symlink() or not path.is_file():
+        raise HTTPException(404, f"Report not found: {report_id}")
+    report = read_json(path, {})
+    if not isinstance(report, dict) or report.get("model") != "MWM-D":
+        raise HTTPException(400, f"Not a dynamics benchmark report: {report_id}")
+    try:
+        path.unlink()
+    except OSError as exc:
+        raise HTTPException(500, f"Unable to delete {report_id}") from exc
+    return report_id
+
+
 @router.get("/algorithms/dynamics")
 def dynamics_experiments():
     """只读已完成的 MWM-D 实验，不加载权重或启动训练。"""
     runs = []
-    for path in sorted(ARTIFACTS_DIR.glob("mwm-d-*")):
-        if path.is_symlink() or not path.is_dir():
-            continue
+    for run_id, path in iter_stage_run_dirs(ARTIFACTS_DIR, "dynamics"):
         files = [path / name for name in ("config.json", "evaluation.json", "history.json", "splits.json")]
         if any(f.is_symlink() or not f.is_file() for f in files):
             continue
@@ -271,9 +334,43 @@ def dynamics_experiments():
         if not isinstance(algorithm, dict) or report.get("algorithm", algorithm) != algorithm:
             continue
         fingerprints = experiment_fingerprints(config, splits, algorithm)
-        runs.append({"id": path.name, "modified_at": (path / "evaluation.json").stat().st_mtime, "algorithm": algorithm, "config": config,
-                     "report": report, "history": history, **fingerprints})
+        runs.append({"id": run_id, "modified_at": (path / "evaluation.json").stat().st_mtime, "algorithm": algorithm, "config": config,
+                     "report": report, "history": history, "artifact_path": str(path.relative_to(ARTIFACTS_DIR)), **fingerprints})
     return {"runs": runs}
+
+
+@router.post("/algorithms/dynamics/delete")
+def delete_dynamics_experiments(body: DeleteRunsBody):
+    """Delete dynamics run dirs (nested or legacy). Optionally remove paired observation + empty experiment bundle."""
+    deleted: list[str] = []
+    skipped_observation: list[str] = []
+    for run_id in dict.fromkeys(body.ids):
+        deleted.append(_delete_dynamics_run_dir(run_id))
+        name = experiment_name_from_run_id(run_id)
+        if body.include_observation:
+            obs_id = paired_observation_id(run_id)
+            if not obs_id:
+                continue
+            if resolve_run_dir(ARTIFACTS_DIR, obs_id) is None:
+                skipped_observation.append(obs_id)
+            else:
+                deleted.append(_delete_resolved_run_dir(obs_id, "MWM-O"))
+                if name:
+                    meta = experiment_bundle_dir(ARTIFACTS_DIR, name) / "meta"
+                    if meta.is_dir() and not meta.is_symlink():
+                        try:
+                            shutil.rmtree(meta)
+                            deleted.append(f"{name}/meta")
+                        except OSError:
+                            pass
+        if name:
+            _maybe_prune_experiment_bundle(name)
+    return {
+        "deleted": deleted,
+        "count": len(deleted),
+        "skipped_observation": skipped_observation,
+        "include_observation": body.include_observation,
+    }
 
 
 @router.get("/benchmark/dynamics")
@@ -304,6 +401,13 @@ def dynamics_benchmark_reports():
                         "report": {"best_epoch": report.get("best_epoch"), "test": metrics},
                         "provenance": provenance})
     return {"runs": reports}
+
+
+@router.post("/benchmark/dynamics/delete")
+def delete_dynamics_benchmark_reports(body: DeleteRunsBody):
+    """Delete independent dynamics benchmark JSON files under artifacts/benchmarks/."""
+    deleted = [_delete_dynamics_benchmark_file(report_id) for report_id in dict.fromkeys(body.ids)]
+    return {"deleted": deleted, "count": len(deleted)}
 
 
 @router.get("/benchmark/observation")

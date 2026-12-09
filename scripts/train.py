@@ -356,15 +356,12 @@ def preflight(
     force: bool = False,
 ) -> None:
 
-    # 当前 MSP 数据集必须具有 manifest.json。
-    manifest = (
-        config.data.path / "manifest.json"
-    )
-
-    if not manifest.is_file():
-        raise FileNotFoundError(
-            f"数据集 manifest 不存在: {manifest}"
-        )
+    data_path = config.data.path
+    if data_path.suffix == ".pt":
+        if not data_path.is_file():
+            raise FileNotFoundError(f"请先编译训练数据集: {data_path}")
+    elif not (data_path / "manifest.json").is_file():
+        raise FileNotFoundError(f"数据集 manifest 不存在: {data_path}")
 
     # 在任何训练开始前检查全部目标目录，
     # 防止第一阶段训练结束后才发现第二阶段冲突。

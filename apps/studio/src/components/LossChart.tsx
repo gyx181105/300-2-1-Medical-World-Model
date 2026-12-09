@@ -63,7 +63,10 @@ export default function LossChart({
   const availableClinical = useMemo(
     () =>
       CLINICAL_SERIES.filter((series) =>
-        history.some((point) => typeof (point as Record<string, unknown>)[series.key] === "number"),
+        history.some((point) => {
+          const value = (point as unknown as Record<string, unknown>)[series.key]
+          return typeof value === "number"
+        }),
       ),
     [history],
   )

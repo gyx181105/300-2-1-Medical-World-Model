@@ -358,8 +358,12 @@ def main():
         parser.error('time-weight must be finite and nonnegative')
     if args.clinical_horizon < 1 or args.clinical_horizon > 5:
         parser.error('clinical-horizon must be in [1, 5]')
-    if not math.isfinite(args.clinical_decay) or args.clinical_decay < 0:
-        parser.error('clinical-decay must be finite and nonnegative')
+    if (
+        not math.isfinite(args.clinical_decay)
+        or args.clinical_decay < 0
+        or args.clinical_decay > 1
+    ):
+        parser.error('clinical-decay must be finite and in [0, 1]')
     if not math.isfinite(args.huber_delta) or args.huber_delta <= 0:
         parser.error('huber-delta must be finite and positive')
     if args.max_patients is not None and args.max_patients < 10:
@@ -754,29 +758,23 @@ def main():
             normalizer,
             max_horizon=args.rollout_steps,
         )
-        if args.clinical_weight:
-            val_clinical_stats = evaluate_clinical_loss(
-                model,
-                loaders["val"],
-                device,
-                clinical_horizon=args.clinical_horizon,
-                clinical_decay=args.clinical_decay,
-                clinical_loss_type=args.clinical_loss_type,
-                huber_delta=args.huber_delta,
-            )
-            val_clinical_loss = float(val_clinical_stats["total_loss"])
-            if not val_clinical_stats["effective_horizons"]:
-                raise RuntimeError("No observed clinical validation targets")
-        else:
-            val_clinical_stats = {
-                "per_horizon_loss": {
-                    h: None for h in range(1, args.clinical_horizon + 1)
-                },
-                "per_horizon_count": {
-                    h: 0 for h in range(1, args.clinical_horizon + 1)
-                },
-            }
-            val_clinical_loss = 0.0
+        # Clinical validation is independent of clinical_weight so
+        # selection_metric=clinical still works when weight is 0.
+        val_clinical_stats = evaluate_clinical_loss(
+            model,
+            loaders["val"],
+            device,
+            clinical_horizon=args.clinical_horizon,
+            clinical_decay=args.clinical_decay,
+            clinical_loss_type=args.clinical_loss_type,
+            huber_delta=args.huber_delta,
+        )
+        val_clinical_loss = float(val_clinical_stats["total_loss"])
+        needs_clinical = (
+            args.clinical_weight > 0 or args.selection_metric == "clinical"
+        )
+        if needs_clinical and not val_clinical_stats["effective_horizons"]:
+            raise RuntimeError("No observed clinical validation targets")
 
         synchronize_device(device)
         val_seconds = time.perf_counter() - val_started

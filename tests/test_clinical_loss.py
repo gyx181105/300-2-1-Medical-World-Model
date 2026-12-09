@@ -213,6 +213,64 @@ def test_pool_independent_of_batching():
     assert pooled["per_horizon_count"][2] == 2
 
 
+def test_clinical_decay_rejects_above_one():
+    model = Toy()
+    batch, states = _batch_states()
+    try:
+        clinical_prediction_loss(model, batch, states, horizon=2, decay=1.5)
+        assert False, "expected ValueError"
+    except ValueError as exc:
+        assert "clinical decay" in str(exc).lower()
+
+
+def test_clinical_decay_zero_keeps_only_t1():
+    """decay=0 → w(1)=1, w(h>1)=0; only T+1 enters the average."""
+    model = Toy()
+    model.scale = nn.Parameter(torch.tensor(1.0))
+    states = torch.zeros(1, 4, 2)
+    states[0, 0] = torch.tensor([0.0, 0.0])
+    states[0, 1] = torch.tensor([1.0, 1.0])
+    states[0, 2] = torch.tensor([2.0, 2.0])
+    states[0, 3] = torch.tensor([3.0, 3.0])
+    batch = {
+        "pad_mask": torch.tensor([[True, True, True, True]]),
+        "features": states.clone(),
+        "missing": torch.zeros(1, 4, 2, dtype=torch.bool),
+        "treatment": torch.zeros(1, 4, 1),
+        "delta_t": torch.ones(1, 4),
+    }
+    stats = clinical_prediction_loss_details(
+        model, batch, states, horizon=3, decay=0.0
+    )
+    assert stats["effective_horizons"] == [1]
+    assert stats["effective_weights"] == {1: 1.0}
+    assert stats["per_horizon_loss"][2] is None
+    assert math.isclose(stats["total_loss"].item(), 1.0, rel_tol=1e-5)
+
+
+def test_clinical_decay_one_equal_weights():
+    model = Toy()
+    model.scale = nn.Parameter(torch.tensor(1.0))
+    states = torch.zeros(1, 4, 2)
+    states[0, 0] = torch.tensor([0.0, 0.0])
+    states[0, 1] = torch.tensor([1.0, 1.0])
+    states[0, 2] = torch.tensor([2.0, 2.0])
+    states[0, 3] = torch.tensor([3.0, 3.0])
+    batch = {
+        "pad_mask": torch.tensor([[True, True, True, True]]),
+        "features": states.clone(),
+        "missing": torch.zeros(1, 4, 2, dtype=torch.bool),
+        "treatment": torch.zeros(1, 4, 1),
+        "delta_t": torch.ones(1, 4),
+    }
+    stats = clinical_prediction_loss_details(
+        model, batch, states, horizon=3, decay=1.0
+    )
+    assert stats["effective_weights"] == {1: 1.0, 2: 1.0, 3: 1.0}
+    expected = (1.0 + 4.0 + 9.0) / 3.0
+    assert math.isclose(stats["total_loss"].item(), expected, rel_tol=1e-5)
+
+
 def test_clinical_control():
     algorithm = {"type": "mlp"}
     a = experiment_fingerprints({}, {}, algorithm)

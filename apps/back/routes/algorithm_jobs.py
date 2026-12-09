@@ -45,7 +45,7 @@ class JobConfig(BaseModel):
     step_days: float = Field(30.0, gt=0, le=3650, allow_inf_nan=False)
     clinical_weight: float = Field(0.0, ge=0, allow_inf_nan=False)
     clinical_horizon: int = Field(1, ge=1, le=5)
-    clinical_decay: float = Field(0.5, ge=0, allow_inf_nan=False)
+    clinical_decay: float = Field(0.5, ge=0, le=1, allow_inf_nan=False)
     clinical_loss_type: Literal["mse", "huber"] = "mse"
     huber_delta: float = Field(1.0, gt=0, allow_inf_nan=False)
     selection_metric: Literal["composite", "clinical", "latent"] = "composite"

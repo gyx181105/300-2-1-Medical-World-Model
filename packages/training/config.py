@@ -271,6 +271,7 @@ class LossConfig(StrictConfig):
     clinical_decay: float = Field(
         default=0.5,
         ge=0,
+        le=1,
     )
 
     # 临床损失类型（标准化特征空间）。

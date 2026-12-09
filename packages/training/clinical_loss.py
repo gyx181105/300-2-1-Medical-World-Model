@@ -50,8 +50,8 @@ def clinical_prediction_loss_details(
     """
     if horizon < 1:
         raise ValueError("clinical horizon must be >= 1")
-    if not torch.isfinite(torch.as_tensor(decay)) or decay < 0:
-        raise ValueError("clinical decay must be finite and nonnegative")
+    if not torch.isfinite(torch.as_tensor(decay)) or decay < 0 or decay > 1:
+        raise ValueError("clinical decay must be finite and in [0, 1]")
     if loss_type not in {"mse", "huber"}:
         raise ValueError(f"unsupported clinical_loss_type: {loss_type}")
     if not torch.isfinite(torch.as_tensor(huber_delta)) or huber_delta <= 0:
@@ -102,9 +102,6 @@ def clinical_prediction_loss_details(
 
         weight = float(decay ** (step - 1))
         if weight <= 0 or not valid.any():
-            continue
-
-        if not valid.any():
             continue
 
         # Index valid windows first so padded / missing NaNs never enter the graph.

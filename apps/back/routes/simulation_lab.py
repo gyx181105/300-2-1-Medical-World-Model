@@ -41,9 +41,34 @@ def model_paths():
         if folder.is_symlink() or not folder.is_dir() or "smoke" in folder.name.lower():
             continue
         paths[folder.name] = folder / "best.pt"
+    root = Path(os.getenv("MWM_ARTIFACTS_DIR", str(ROOT / "artifacts"))).resolve()
+    for path in sorted(root.rglob("best.pt")):
+        if path.is_symlink() or not path.resolve().is_relative_to(root):
+            continue
+        try:
+            cfg = json.loads((path.parent / "config.json").read_text())
+            if cfg.get("model") == "MWM-D" and dynamics_dataset(path).is_file():
+                paths["d:" + str(path.parent.relative_to(root))] = path
+        except (ValueError, KeyError, OSError, TypeError):
+            continue
     return {key: path for key, path in paths.items()
             if path.is_file() and (path.parent / "evaluation.json").is_file()
             and (path.parent / "splits.json").is_file()}
+
+
+def dynamics_dataset(checkpoint: Path):
+    cfg = json.loads((checkpoint.parent / "config.json").read_text())
+    path = (ROOT / cfg["data"]).resolve()
+    root = Path(os.getenv("MWM_ARTIFACTS_DIR", str(ROOT / "artifacts"))).resolve()
+    if path.suffix != ".pt" or not path.is_relative_to(root):
+        raise ValueError("MWM-D requires a compiled dataset under artifacts")
+    return path
+
+
+@lru_cache(maxsize=2)
+def load_dynamics_service(checkpoint, revision, dataset, data_revision):
+    from packages.world_model.dynamics_inference import DynamicsInference
+    return DynamicsInference(checkpoint, dataset)
 
 
 @lru_cache(maxsize=16)
@@ -94,6 +119,12 @@ def get_service(model_id: str = "default", calibrated: bool = False):
     if checkpoint is None:
         raise HTTPException(503, "模型产物尚未就绪")
     try:
+        if model_id.startswith("d:"):
+            if calibrated:
+                raise HTTPException(422, "MWM-D only supports point forecasts")
+            dataset = dynamics_dataset(checkpoint)
+            return load_dynamics_service(checkpoint, checkpoint.stat().st_mtime_ns,
+                                         dataset, dataset.stat().st_mtime_ns)
         calibration = calibration_for(checkpoint) if calibrated else None
         if calibrated and calibration is None:
             raise HTTPException(422, "当前模型没有匹配的校准产物")
@@ -133,12 +164,12 @@ def status():
     models = []
     for key, path in model_paths().items():
         calibration = calibration_for(path)
-        models.append({"id": key, "label": path.parent.name,
+        models.append({"id": key, "label": key[2:] if key.startswith("d:") else path.parent.name,
                        "calibration_available": calibration is not None,
                        "calibration_id": calibration.parent.name if calibration else None})
     return {
         "models": models,
-        "ready": bool(models) and (DATA_ROOT / "manifest.json").is_file(),
+        "ready": any(m["id"].startswith("d:") for m in models) or (bool(models) and (DATA_ROOT / "manifest.json").is_file()),
         "research_only": True,
         "data_source": "synthetic",
         "model": "MWM-O+D+P",

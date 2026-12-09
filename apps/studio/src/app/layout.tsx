@@ -5,6 +5,9 @@ import {
   Activity,
   LayoutDashboard,
   ChartNoAxesCombined,
+  ChartColumn,
+  Database,
+  Waypoints,
   Menu,
   Users,
   Workflow,
@@ -30,22 +33,24 @@ const navigation = [
     ],
   },
   {
+    title: "DATA LAB",
+    items: [
+      { name: "Feature Engineering", path: "/features", icon: Database },
+    ],
+  },
+  {
     title: "MODEL LAB",
     items: [
-      { name: "Feature Engineering", path: "/features", icon: ChartNoAxesCombined },
-      {
-        name: "Training Center",
-        path: "/training",
-        icon: Activity,
-      },
-      {
-        name: "Evaluation",
-        path: "/evaluation",
-        icon: ChartNoAxesCombined,
-      },
-      { name: "Benchmark Center", path: "/benchmark", icon: ChartNoAxesCombined },
       { name: "Algorithm Lab", path: "/algorithms", icon: Workflow },
-      { name: "Simulation Lab", path: "/simulation", icon: Workflow },
+      { name: "Training Center", path: "/training", icon: Activity },
+      { name: "Evaluation", path: "/evaluation", icon: ChartNoAxesCombined },
+      { name: "Benchmark Center", path: "/benchmark", icon: ChartColumn },
+    ],
+  },
+  {
+    title: "SIMULATION",
+    items: [
+      { name: "Simulation Lab", path: "/simulation", icon: Waypoints },
     ],
   },
 ]
@@ -74,7 +79,7 @@ export default function Layout() {
           )}
         </div>
 
-        <nav className="flex-1 px-2">
+        <nav className="min-h-0 flex-1 overflow-y-auto px-2">
           {navigation.map((group) => (
             <div key={group.title} className="mb-6">
               {!collapsed && (

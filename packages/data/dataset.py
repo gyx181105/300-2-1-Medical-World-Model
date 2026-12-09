@@ -133,18 +133,16 @@ def trajectory_to_tensors(traj: PatientTrajectory, max_visits: Optional[int] = N
     if max_visits is not None:
         visits = visits[:max_visits]
     T = len(visits)
-    features = torch.zeros(T, FEATURE_DIM, dtype=torch.float32)
-    missing = torch.zeros(T, FEATURE_DIM, dtype=torch.bool)
-    delta_t = torch.zeros(T, dtype=torch.float32)
-    treatment = torch.zeros(T, TREATMENT_DIM, dtype=torch.float32)
-
-    for i, visit in enumerate(visits):
-        obs = visit.observation
-        for j, key in enumerate(CLINICAL_FEATURE_KEYS):
-            features[i, j] = float(obs.features[key])
-            missing[i, j] = bool(obs.missing_mask[key])
-        delta_t[i] = float(visit.delta_t_days)
-        treatment[i] = _treatment_vector(visit.treatments)
+    features = torch.tensor(
+        [[float(v.observation.features[k]) for k in CLINICAL_FEATURE_KEYS] for v in visits],
+        dtype=torch.float32,
+    ).reshape(T, FEATURE_DIM)
+    missing = torch.tensor(
+        [[bool(v.observation.missing_mask[k]) for k in CLINICAL_FEATURE_KEYS] for v in visits],
+        dtype=torch.bool,
+    ).reshape(T, FEATURE_DIM)
+    delta_t = torch.tensor([float(v.delta_t_days) for v in visits], dtype=torch.float32)
+    treatment = torch.stack([_treatment_vector(v.treatments) for v in visits]) if T else torch.zeros(0, TREATMENT_DIM)
 
     return {
         "features": features,
@@ -219,9 +217,7 @@ def collate_trajectories(items: Sequence[Dict[str, Any]]) -> Dict[str, torch.Ten
     treatment = pad_sequence([it["treatment"] for it in items], batch_first=True)
 
     B, T, _ = features.shape
-    pad_mask = torch.zeros(B, T, dtype=torch.bool)
-    for i, L in enumerate(lengths.tolist()):
-        pad_mask[i, : int(L)] = True
+    pad_mask = torch.arange(T).unsqueeze(0) < lengths.unsqueeze(1)
 
     return {
         "features": features,

@@ -93,3 +93,32 @@ def analyze_importance(model, payload, horizon=1, limit=64, repeats=3, steps=16,
             "heatmap":heat.T.tolist(), "ig_completeness_error":float(ig.sum())-(base-float(loss(zero))),
             "repeats":repeats,"ig_steps":steps,"seed":seed,
             "research_only":True}
+
+
+def mutual_information(payload, horizon=1, bins=8):
+    """Train-only quantile-binned MI in nats, paired observed visits."""
+    b = collate_trajectories(payload["datasets"]["train"]["items"])
+    x = b["features"]
+    valid = b["pad_mask"].bool().unsqueeze(-1) & ~b["missing"].bool() & torch.isfinite(x)
+    if not 1 <= horizon < x.shape[1]:
+        raise ValueError("Invalid horizon")
+    rows = []
+    for i, key in enumerate(CLINICAL_FEATURE_KEYS):
+        scores, counts = [], []
+        for j in range(len(CLINICAL_FEATURE_KEYS)):
+            mask = valid[:,:-horizon,i] & valid[:,horizon:,j]
+            a, z = x[:,:-horizon,i][mask], x[:,horizon:,j][mask]
+            counts.append(int(a.numel()))
+            if a.numel() < 32:
+                scores.append(None)
+                continue
+            q = torch.linspace(0,1,bins+1)[1:-1]
+            ai = torch.bucketize(a.contiguous(), torch.quantile(a,q).unique())
+            zi = torch.bucketize(z.contiguous(), torch.quantile(z,q).unique())
+            joint = torch.bincount(ai*bins+zi,minlength=bins*bins).double().reshape(bins,bins)
+            joint /= joint.sum()
+            expected = joint.sum(1,keepdim=True)*joint.sum(0,keepdim=True)
+            nz = joint > 0
+            scores.append(float((joint[nz]*(joint[nz]/expected[nz]).log()).sum()))
+        rows.append({"feature":key,"mi":scores,"counts":counts})
+    return {"split":"train","horizon_visits":horizon,"keys":list(CLINICAL_FEATURE_KEYS),"rows":rows,"bins":bins}

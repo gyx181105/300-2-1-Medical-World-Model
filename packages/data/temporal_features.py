@@ -5,7 +5,7 @@ from packages.data.schemas import CLINICAL_FEATURE_KEYS, TreatmentModality
 
 
 def build_temporal_features(batch, window=3):
-    """Input treatment must be aligned to information available at each visit.
+    """Input treatment must be shifted by one visit (first row zero).
     Returns named (B,T,K) values and validity masks; invalid values are zero.
     """
     if window < 2:
@@ -40,7 +40,7 @@ def build_temporal_features(batch, window=3):
         std = (((x[:,a:t+1]-mean[:,None]).square()*w).sum(1)/count.clamp_min(1)).sqrt()
         age = torch.where(o,torch.zeros_like(gap),gap)
         exposure = exposure + torch.where(active[:,t],tx[:,t,-1],0)
-        last_tx = torch.where(active[:,t],elapsed[:,t],last_tx)
+        last_tx = torch.where(active[:,t],elapsed[:,max(0,t-1)],last_tx)
         seen_tx = seen_tx | active[:,t]
         v = torch.cat([elapsed[:,t,None],change,change/gap.clamp_min(1e-6),mean,std,age,
                        (elapsed[:,t]-last_tx)[:,None],exposure[:,None]],-1)

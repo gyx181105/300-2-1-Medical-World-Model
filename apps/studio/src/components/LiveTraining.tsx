@@ -549,12 +549,24 @@ export default function LiveTraining() {
             </span>
             <span
               className={
-                "rounded-full px-2.5 py-0.5 text-[11px] font-medium " +
+                "inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-semibold capitalize " +
                 (active.status === "running"
-                  ? "bg-muted text-foreground"
-                  : "bg-muted muted")
+                  ? "border border-amber-500/40 bg-amber-500/20 text-amber-700 dark:text-amber-300"
+                  : early
+                    ? "border border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-400"
+                    : active.status === "completed"
+                      ? "border border-emerald-500/30 bg-emerald-500/15 text-emerald-700 dark:text-emerald-400"
+                      : active.status === "failed"
+                        ? "border border-red-500/30 bg-red-500/15 text-red-600 dark:text-red-400"
+                        : "bg-muted muted")
               }
             >
+              {active.status === "running" ? (
+                <span className="relative flex h-1.5 w-1.5" aria-hidden>
+                  <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-amber-500 opacity-60" />
+                  <span className="relative inline-flex h-1.5 w-1.5 rounded-full bg-amber-500" />
+                </span>
+              ) : null}
               {statusLabel}
             </span>
             <span className="text-xs muted">

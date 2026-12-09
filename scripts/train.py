@@ -592,6 +592,13 @@ def train(
                 subprocess.run(command, cwd=PROJECT_ROOT, env=env, check=True)
                 status["completed_stages"].append(f"benchmark_{stage}")
                 save_json(status_path, status)
+        if benchmark and "dynamics" in stages and config.data.path.suffix == ".pt":
+            status["current_stage"] = "verify_inference"
+            save_json(status_path, status)
+            from scripts.verify_training_loop import verify
+            report = verify(config.dynamics_dir / "best.pt", config.data.path)
+            save_json(record_dir / "inference_verification.json", report)
+            status["completed_stages"].append("verify_inference")
         status["current_stage"] = None
         status["status"] = "completed"
 

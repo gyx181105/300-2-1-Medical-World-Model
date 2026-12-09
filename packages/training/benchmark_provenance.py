@@ -1,10 +1,9 @@
 """Content fingerprints for evaluation provenance, not retroactive training proof."""
 import hashlib
 import json
-import os
 from pathlib import Path
 
-_DATASET_HASH_CACHE: dict[tuple[str, int, int, int], str] = {}
+_DATASET_HASH_CACHE: dict[tuple, str] = {}
 
 
 def file_sha256(path):
@@ -26,13 +25,21 @@ def json_sha256(value):
     ).hexdigest()
 
 
+def _files_stat_fingerprint(files, root):
+    """Cheap invalidation key from path + mtime + size (not file contents)."""
+    return tuple(
+        (p.relative_to(root).as_posix(), p.stat().st_mtime_ns, p.stat().st_size)
+        for p in files
+    )
+
+
 def dataset_sha256(root, patient_ids=None):
     """Hash dataset JSON files.
 
     Repeated calls in the same process (train start / mid / end checks) reuse an
-    in-memory cache keyed by directory identity + manifest mtime/size.
-    A sidecar ``.dataset_sha256`` is also written so subsequent runs skip the
-    full 10k-file walk when the manifest is unchanged.
+    in-memory cache keyed by directory identity + per-JSON path/mtime/size.
+    A sidecar ``.dataset_sha256`` is also written so subsequent runs skip full
+    content hashing when those file stats are unchanged.
 
     When ``patient_ids`` is provided (e.g. ``--max-patients``), only those
     patient files are hashed — faster for smoke runs and matches the subset
@@ -43,31 +50,32 @@ def dataset_sha256(root, patient_ids=None):
     if not manifest.is_file():
         raise ValueError("Dataset manifest or JSON files missing")
 
-    st = manifest.stat()
     subset_key = (
         tuple(sorted(patient_ids))
         if patient_ids is not None
         else None
     )
-    cache_key = (
-        str(root),
-        st.st_mtime_ns,
-        st.st_size,
-        os.cpu_count() or 0,
-        subset_key,
-    )
-    cached = _DATASET_HASH_CACHE.get(cache_key)
-    if cached is not None:
-        return cached
 
     if subset_key is None:
+        files = sorted(root.rglob("*.json"))
+        if not files:
+            raise ValueError("Dataset manifest or JSON files missing")
+        if any(p.is_symlink() for p in files):
+            raise ValueError("Symlinked dataset files are unsupported")
+
+        files_fp = _files_stat_fingerprint(files, root)
+        cache_key = (str(root), files_fp, None)
+        cached = _DATASET_HASH_CACHE.get(cache_key)
+        if cached is not None:
+            return cached
+
+        files_fp_hash = json_sha256([list(item) for item in files_fp])
         sidecar = root / ".dataset_sha256"
         if sidecar.is_file():
             try:
                 payload = json.loads(sidecar.read_text(encoding="utf-8"))
                 if (
-                    payload.get("manifest_mtime_ns") == st.st_mtime_ns
-                    and payload.get("manifest_size") == st.st_size
+                    payload.get("files_stat_sha256") == files_fp_hash
                     and isinstance(payload.get("sha256"), str)
                     and len(payload["sha256"]) == 64
                 ):
@@ -75,12 +83,6 @@ def dataset_sha256(root, patient_ids=None):
                     return payload["sha256"]
             except (OSError, ValueError, TypeError, KeyError):
                 pass
-
-        files = sorted(root.rglob("*.json"))
-        if not files:
-            raise ValueError("Dataset manifest or JSON files missing")
-        if any(p.is_symlink() for p in files):
-            raise ValueError("Symlinked dataset files are unsupported")
 
         digest = json_sha256(
             [
@@ -95,8 +97,7 @@ def dataset_sha256(root, patient_ids=None):
                 json.dumps(
                     {
                         "sha256": digest,
-                        "manifest_mtime_ns": st.st_mtime_ns,
-                        "manifest_size": st.st_size,
+                        "files_stat_sha256": files_fp_hash,
                         "n_json": len(files),
                     },
                     indent=2,
@@ -118,6 +119,12 @@ def dataset_sha256(root, patient_ids=None):
         if path.is_symlink():
             raise ValueError("Symlinked dataset files are unsupported")
         files.append(path)
+
+    files_fp = _files_stat_fingerprint(files, root)
+    cache_key = (str(root), files_fp, subset_key)
+    cached = _DATASET_HASH_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
 
     digest = json_sha256(
         [

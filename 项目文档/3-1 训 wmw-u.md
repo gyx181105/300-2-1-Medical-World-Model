@@ -27,6 +27,16 @@ MSP 数据
 **为何这里没有 `--config xxx.json`？**  
 O/D 用 `scripts/train.py --config`；P/J/U 是独立 CLI，超参见命令行参数，结构配置继承上游 `best.pt`（含 temporal / transformer），不必再写一份时间增强 JSON。
 
+**轮数怎么设？** 用 `--epochs` / `--patience`（验证集连续不提升则提前停，不一定跑满）。脚本默认值：
+
+| 阶段 | `--epochs` 默认 | `--patience` 默认 |
+|------|-----------------|-------------------|
+| P | 100 | 15 |
+| J | 50 | 10 |
+| U | 100 | 15 |
+
+下文命令已显式写出，可按机器情况改小（如冒烟 `--epochs 5`）。
+
 ---
 
 ## 2. 固定路径（全文一致）
@@ -44,7 +54,7 @@ O/D 用 `scripts/train.py --config`；P/J/U 是独立 CLI，超参见命令行�
 硬性规则：
 
 1. 每一步 `--data` / `--source` 必须是**同一份**数据。  
-2. `--out` 必须是**空目录**；已有文件会直接报错（删掉或换名再跑）。  
+2. `--out` 默认须为空目录；同名重跑请加 `--force`（会清空该目录）。  
 3. 上游 `splits.json`、normalizer 会与当前数据核对，不一致会失败。
 
 ---
@@ -73,7 +83,10 @@ PYTHONPATH=. python scripts/train_prediction.py \
   --dynamics artifacts/experiments/mwm-v1-candidate-01/dynamics \
   --prediction-mode residual \
   --out artifacts/mwm-p-v02 \
-  --device auto
+  --epochs 100 \
+  --patience 15 \
+  --device auto \
+  --force
 ```
 
 产物：`artifacts/mwm-p-v02/best.pt`
@@ -89,7 +102,10 @@ PYTHONPATH=. python scripts/train_joint.py \
   --data artifacts/datasets/msp-v-10000.pt \
   --prediction artifacts/mwm-p-v02 \
   --out artifacts/mwm-j-v01 \
-  --device auto
+  --epochs 50 \
+  --patience 10 \
+  --device auto \
+  --force
 ```
 
 产物：`artifacts/mwm-j-v01/best.pt`
@@ -103,7 +119,10 @@ PYTHONPATH=. python scripts/train_uncertainty.py \
   --data artifacts/datasets/msp-v-10000.pt \
   --joint artifacts/mwm-j-v01 \
   --out artifacts/mwm-u-v01 \
-  --device auto
+  --epochs 100 \
+  --patience 15 \
+  --device auto \
+  --force
 ```
 
 产物：`artifacts/mwm-u-v01/best.pt`
@@ -153,7 +172,7 @@ PYTHONPATH=. python scripts/calibrate_uncertainty.py \
 
 | 现象 | 处理 |
 |------|------|
-| `请使用新的空输出目录` | 删除该 `--out` 目录或换新名字 |
+| `请使用新的空输出目录` | 加 `--force`，或删除该 `--out` / 换新名字 |
 | `患者划分与 … 不一致` | `--data` 必须与训 D/P/J 时同一数据集 |
 | `需要 MWM-J 联合模型` | 先完成第 2 步再跑 U |
 | Simulation 只有点线、无灰带 | Model 改选 `mwm-u-*`，不要选 `.../dynamics` |
@@ -170,19 +189,28 @@ PYTHONPATH=. python scripts/train_prediction.py \
   --dynamics artifacts/experiments/mwm-v1-candidate-01/dynamics \
   --prediction-mode residual \
   --out artifacts/mwm-p-v02 \
-  --device auto
+  --epochs 100 \
+  --patience 15 \
+  --device auto \
+  --force
 
 # J
 PYTHONPATH=. python scripts/train_joint.py \
   --data artifacts/datasets/msp-v-10000.pt \
   --prediction artifacts/mwm-p-v02 \
   --out artifacts/mwm-j-v01 \
-  --device auto
+  --epochs 50 \
+  --patience 10 \
+  --device auto \
+  --force
 
 # U（出灰带）
 PYTHONPATH=. python scripts/train_uncertainty.py \
   --data artifacts/datasets/msp-v-10000.pt \
   --joint artifacts/mwm-j-v01 \
   --out artifacts/mwm-u-v01 \
-  --device auto
+  --epochs 100 \
+  --patience 15 \
+  --device auto \
+  --force
 ```

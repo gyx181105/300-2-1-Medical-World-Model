@@ -23,6 +23,8 @@ import argparse
 import json
 import math
 import random
+import shutil
+import time
 
 from pathlib import Path
 
@@ -41,6 +43,7 @@ from packages.training.prediction_metrics import (
 )
 
 from packages.training.io import save_json
+from packages.training.progress import epoch_progress_suffix
 
 from scripts.train_observation import (
     resolve_device,
@@ -341,6 +344,12 @@ def main():
         default="auto",
     )
 
+    parser.add_argument(
+        "--force",
+        action="store_true",
+        help="清空已有 --out 目录后重跑",
+    )
+
     args = parser.parse_args()
 
     if min(
@@ -383,13 +392,13 @@ def main():
 
     device = resolve_device(args.device)
 
-    if args.out.exists() and any(
-        args.out.iterdir()
-    ):
-
-        raise ValueError(
-            "请使用新的空输出目录"
-        )
+    if args.out.exists() and any(args.out.iterdir()):
+        if not args.force:
+            raise ValueError(
+                "请使用新的空输出目录，或加 --force 清空后重跑"
+            )
+        print(f"[force] removing {args.out}", flush=True)
+        shutil.rmtree(args.out)
 
     # ==================================================
     # 1. 数据一致性检查
@@ -607,10 +616,12 @@ def main():
     # 4. 端到端联合训练
     # ==================================================
 
+    run_started = time.perf_counter()
     for epoch in range(
         1,
         args.epochs + 1,
     ):
+        epoch_started = time.perf_counter()
 
         train = train_epoch(
             model,
@@ -662,6 +673,8 @@ def main():
 
             stale += 1
 
+        epoch_seconds = time.perf_counter() - epoch_started
+        elapsed_seconds = time.perf_counter() - run_started
         history.append({
             "epoch": epoch,
 
@@ -693,6 +706,7 @@ def main():
             "grad_dyn": train["grad_dyn"],
             "grad_pred": train["grad_pred"],
 
+            "epoch_seconds": epoch_seconds,
             "best": improved,
         })
 
@@ -702,20 +716,30 @@ def main():
         )
 
         print(
-            f"Epoch {epoch:03d} | "
+            f"Epoch {epoch:03d}/{args.epochs} | "
             f"Joint {train['loss']:.6f} | "
             f"O {train['loss_obs']:.6f} | "
             f"D {train['loss_dyn']:.6f} | "
             f"P {train['loss_pred']:.6f} | "
-            f"Val {val_loss:.6f} "
-            f"{'*' if improved else ''}"
+            f"Val {val_loss:.6f} | "
+            + epoch_progress_suffix(
+                epoch=epoch,
+                max_epochs=args.epochs,
+                epoch_seconds=epoch_seconds,
+                elapsed_seconds=elapsed_seconds,
+                stale=stale,
+                patience=args.patience,
+            )
+            + (" *" if improved else ""),
+            flush=True,
         )
 
         print(
             f"Gradients | "
             f"O={train['grad_obs']:.6f} | "
             f"D={train['grad_dyn']:.6f} | "
-            f"P={train['grad_pred']:.6f}"
+            f"P={train['grad_pred']:.6f}",
+            flush=True,
         )
 
         if stale >= args.patience:

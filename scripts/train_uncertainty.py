@@ -18,6 +18,8 @@ import argparse
 import json
 import math
 import random
+import shutil
+import time
 
 from pathlib import Path
 
@@ -36,6 +38,7 @@ from packages.training.uncertainty_metrics import (
 )
 
 from packages.training.io import save_json
+from packages.training.progress import epoch_progress_suffix
 
 from scripts.train_observation import (
     resolve_device,
@@ -242,6 +245,12 @@ def main():
         default="auto",
     )
 
+    parser.add_argument(
+        "--force",
+        action="store_true",
+        help="清空已有 --out 目录后重跑",
+    )
+
     args = parser.parse_args()
 
     if min(
@@ -259,12 +268,13 @@ def main():
     ):
         parser.error("学习率异常")
 
-    if args.out.exists() and any(
-        args.out.iterdir()
-    ):
-        raise ValueError(
-            "请使用新的空输出目录"
-        )
+    if args.out.exists() and any(args.out.iterdir()):
+        if not args.force:
+            raise ValueError(
+                "请使用新的空输出目录，或加 --force 清空后重跑"
+            )
+        print(f"[force] removing {args.out}", flush=True)
+        shutil.rmtree(args.out)
 
     # ==========================================
     # 1. 加载 MWM-J 完整权重
@@ -505,10 +515,12 @@ def main():
     # 5. 正式训练
     # ==========================================
 
+    run_started = time.perf_counter()
     for epoch in range(
         1,
         args.epochs + 1,
     ):
+        epoch_started = time.perf_counter()
 
         train = train_epoch(
             model,
@@ -556,6 +568,8 @@ def main():
         overall = val["overall"]
 
         intervals = overall["intervals"]
+        epoch_seconds = time.perf_counter() - epoch_started
+        elapsed_seconds = time.perf_counter() - run_started
 
         history.append({
             "epoch": epoch,
@@ -586,6 +600,7 @@ def main():
                 train["grad_norm"]
             ),
 
+            "epoch_seconds": epoch_seconds,
             "best": improved,
         })
 
@@ -595,12 +610,21 @@ def main():
         )
 
         print(
-            f"Epoch {epoch:03d} | "
+            f"Epoch {epoch:03d}/{args.epochs} | "
             f"Train NLL={train['loss']:.6f} | "
             f"Val NLL={val_loss:.6f} | "
             f"CRPS={overall['crps']:.6f} | "
-            f"PICP90={intervals['90']['picp']:.2%} "
-            f"{'*' if improved else ''}"
+            f"PICP90={intervals['90']['picp']:.2%} | "
+            + epoch_progress_suffix(
+                epoch=epoch,
+                max_epochs=args.epochs,
+                epoch_seconds=epoch_seconds,
+                elapsed_seconds=elapsed_seconds,
+                stale=stale,
+                patience=args.patience,
+            )
+            + (" *" if improved else ""),
+            flush=True,
         )
 
         if stale >= args.patience:

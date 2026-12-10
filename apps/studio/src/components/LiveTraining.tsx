@@ -155,8 +155,29 @@ function orderedConfigEntries(config: Record<string, unknown> | null | undefined
   return ordered
 }
 
-function basename(path: string) {
-  return path.split("/").filter(Boolean).pop() ?? path
+/** Derive experiment name from artifacts path (nested or legacy flat). */
+function experimentNameFromOut(out: string): string {
+  const parts = out.split("/").filter(Boolean)
+  const experimentsIdx = parts.lastIndexOf("experiments")
+  if (experimentsIdx >= 0 && parts[experimentsIdx + 1]) {
+    return parts[experimentsIdx + 1]
+  }
+  const leaf = parts[parts.length - 1] ?? out
+  const legacy = /^(?:mwm-[od]-)(.+)$/.exec(leaf)
+  if (legacy?.[1]) return legacy[1]
+  // Parent of stage folder when not under experiments/ (best-effort).
+  if (
+    (leaf === "observation" || leaf === "dynamics") &&
+    parts.length >= 2
+  ) {
+    return parts[parts.length - 2]!
+  }
+  return leaf
+}
+
+function runLabel(run: Run): string {
+  const experiment = experimentNameFromOut(run.out)
+  return `${experiment} · ${run.stage} · ${run.status} · ${formatStarted(run.started_at)}`
 }
 
 function formatStarted(ts: number) {
@@ -165,6 +186,38 @@ function formatStarted(ts: number) {
   } catch {
     return "—"
   }
+}
+
+/** Format elapsed training seconds as compact wall-clock text. */
+function formatDuration(seconds: number | undefined): string {
+  if (seconds === undefined || !Number.isFinite(seconds) || seconds < 0) return "—"
+  const total = Math.round(seconds)
+  const h = Math.floor(total / 3600)
+  const m = Math.floor((total % 3600) / 60)
+  const s = total % 60
+  if (h > 0) return `${h}h ${m}m ${s}s`
+  if (m > 0) return `${m}m ${s}s`
+  return `${s}s`
+}
+
+function sumEpochSeconds(history: Epoch[]): number | undefined {
+  let total = 0
+  let found = false
+  for (const point of history) {
+    const epoch = numeric(point.epoch_seconds)
+    if (epoch !== undefined) {
+      total += epoch
+      found = true
+      continue
+    }
+    const train = numeric(point.train_seconds)
+    const val = numeric(point.val_seconds)
+    if (train !== undefined || val !== undefined) {
+      total += (train ?? 0) + (val ?? 0)
+      found = true
+    }
+  }
+  return found ? total : undefined
 }
 
 function Stat({
@@ -291,6 +344,11 @@ export default function LiveTraining() {
   const dynamics = active?.stage === "dynamics"
   const progressEpoch = last?.epoch ?? 0
   const progressMax = active?.epochs ?? numeric(config?.epochs) ?? 1
+  const elapsedSeconds = sumEpochSeconds(history)
+  const avgEpochSeconds =
+    elapsedSeconds !== undefined && history.length > 0
+      ? elapsedSeconds / history.length
+      : undefined
   const statusLabel = early
     ? "Early stopped · best checkpoint restored"
     : active?.status === "completed"
@@ -525,7 +583,7 @@ export default function LiveTraining() {
           <option value="">Auto-follow</option>
           {all.map((run) => (
             <option key={run.id} value={run.id}>
-              {basename(run.out)} · {run.status} · {formatStarted(run.started_at)}
+              {runLabel(run)}
             </option>
           ))}
         </select>
@@ -543,7 +601,9 @@ export default function LiveTraining() {
       ) : (
         <>
           <div className="flex flex-wrap items-center gap-2.5">
-            <strong className="tracking-tight">{basename(active.out)}</strong>
+            <strong className="tracking-tight" title={active.out}>
+              {experimentNameFromOut(active.out)}
+            </strong>
             <span className="rounded-full bg-foreground/10 px-2.5 py-0.5 text-[11px] font-medium text-foreground">
               {active.stage} · {active.architecture}
             </span>
@@ -572,6 +632,7 @@ export default function LiveTraining() {
             <span className="text-xs muted">
               {formatConfigValue(config?.batch_size)} batch · lr {fmt(config?.lr)} ·{" "}
               {String(config?.device ?? "—")}
+              {elapsedSeconds !== undefined ? ` · ${formatDuration(elapsedSeconds)}` : ""}
             </span>
           </div>
 
@@ -882,11 +943,28 @@ export default function LiveTraining() {
                   <h3 className="mb-3 text-sm font-semibold">数据与产物</h3>
                   <dl className="space-y-2">
                     <MetaRow label="status" value={statusLabel} mono={false} />
+                    <MetaRow
+                      label="experiment"
+                      value={experimentNameFromOut(active.out)}
+                      mono={false}
+                    />
                     <MetaRow label="stage / arch" value={`${active.stage} / ${active.architecture}`} />
                     <MetaRow label="dataset" value={String(config?.data ?? active.data ?? "—")} />
                     <MetaRow label="output" value={active.out} />
                     <MetaRow label="run id" value={active.id} />
                     <MetaRow label="started" value={formatStarted(active.started_at)} mono={false} />
+                    <MetaRow
+                      label="duration"
+                      value={
+                        elapsedSeconds !== undefined
+                          ? `${formatDuration(elapsedSeconds)}` +
+                            (avgEpochSeconds !== undefined
+                              ? ` · avg ${formatDuration(avgEpochSeconds)}/ep`
+                              : "")
+                          : "—"
+                      }
+                      mono={false}
+                    />
                     <MetaRow
                       label="batch / mask"
                       value={`${formatConfigValue(config?.batch_size)} / ${formatConfigValue(config?.mask_ratio)}`}

@@ -22,10 +22,6 @@ from packages.data.dataset import (
     TREATMENT_DIM, # 治疗维度
 )
 
-from packages.world_model.observation import (
-    ObservationModel, # 观测模型
-)
-
 from packages.world_model.dynamics_model import (
     DynamicsModel, # 动力学模型
 )
@@ -90,19 +86,12 @@ class PredictionModel(nn.Module): # 预测模型
         hidden_dim: int = 128, # 隐藏维度
         rollout_steps: int = 3, # 滚动步数
     ):
+        # Prefer the shared MWM-D loader so transformer / temporal
+        # checkpoints work (legacy path assumed GRU weight keys only).
+        from packages.world_model.checkpoint_io import load_mwm_d_best
 
-        checkpoint = torch.load( # 加载检查点   
-            checkpoint_path,
-            map_location="cpu", # 映射位置
-            weights_only=True, # 只加载权重
-        )
-
-        config = checkpoint["config"] # 配置
-
-        if config["model"] != "MWM-D": # 模型不兼容
-            raise ValueError(
-                "需要 MWM-D 模型权重"
-            )
+        dynamics, checkpoint = load_mwm_d_best(checkpoint_path)
+        config = checkpoint["config"]
 
         if config.get(
             "treatment_alignment"
@@ -111,38 +100,6 @@ class PredictionModel(nn.Module): # 预测模型
             raise ValueError(
                 "治疗时间语义不兼容" # 治疗时间语义不兼容
             )
-
-        # 当前 MWM-O 使用128维隐藏层。
-        # 从实际 GRU 权重推断隐藏层维度，
-        # 避免依赖固定配置。
-        state = checkpoint["model_state"]
-
-        encoder_weight = state[
-            "observation.encoder.gru.weight_hh_l0"
-        ]
-
-        observation_hidden_dim = (
-            encoder_weight.shape[1] # 观察模型隐藏维度
-        )
-
-        observation = ObservationModel(
-            feature_dim=FEATURE_DIM, # 特征维度
-            treatment_dim=TREATMENT_DIM, # 治疗维度
-            hidden_dim=observation_hidden_dim, # 观察模型隐藏维度
-            latent_dim=config["latent_dim"], # 隐状态维度
-        )
-
-        dynamics = DynamicsModel( # 动力学模型
-            observation=observation,
-            hidden_dim=config["hidden_dim"], # 隐藏维度
-            rollout_steps=config["rollout_steps"], # 滚动步数
-            dynamics_config=config.get("algorithm"),
-        )
-
-        dynamics.load_state_dict(
-            state, # 状态
-            strict=True, # 严格加载
-        ) # 严格加载
 
         return cls(
             dynamics=dynamics,

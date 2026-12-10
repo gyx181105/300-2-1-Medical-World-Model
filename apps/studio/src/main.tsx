@@ -23,6 +23,7 @@ import AlgorithmLab from "./pages/AlgorithmLab"
 import PatientCoursePage from "./pages/PatientCoursePage"
 
 import FeatureEngineering from "./pages/FeatureEngineering"
+import HospitalDataFeasibility from "./pages/HospitalDataFeasibility"
 import "./global.css"
 
 const queryClient = new QueryClient({
@@ -46,6 +47,7 @@ createRoot(
               <Route index element={<OverviewPage />} />
               <Route path="/patients" element={<PatientCoursePage />} />
               <Route path="/features" element={<FeatureEngineering />} />
+              <Route path="/hospital-data" element={<HospitalDataFeasibility />} />
               <Route path="/training" element={<TrainingPage />} />
               <Route
                 path="/evaluation"

@@ -36,6 +36,7 @@ htmlcov/
 # ── Data & training artifacts（任意深度）────────────────
 # 注意：data/ 必须锚定到仓库根，否则会误伤 packages/data/（代码目录）。
 /data/
+/data_raw/
 outputs/
 runs/
 processed/

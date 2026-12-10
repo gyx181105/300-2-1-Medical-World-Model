@@ -7,6 +7,7 @@ import {
   ChartNoAxesCombined,
   ChartColumn,
   Database,
+  Hospital,
   Waypoints,
   Menu,
   Users,
@@ -36,6 +37,7 @@ const navigation = [
     title: "DATA LAB",
     items: [
       { name: "Feature Engineering", path: "/features", icon: Database },
+      { name: "Hospital Data", path: "/hospital-data", icon: Hospital },
     ],
   },
   {

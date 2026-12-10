@@ -24,8 +24,9 @@ app.include_router(training_runs.router)
 app.include_router(simulation_lab.router)
 app.include_router(algorithm_jobs.router)
 app.include_router(state_evolution.router)
-from apps.back.routes import feature_engineering
+from apps.back.routes import feature_engineering, hospital_data
 app.include_router(feature_engineering.router)
+app.include_router(hospital_data.router)
 
 
 @app.get("/health")

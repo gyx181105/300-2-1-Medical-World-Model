@@ -592,19 +592,25 @@ def main():
     history = []
 
     def save_checkpoint(epoch, val_loss):
-
-        torch.save(
-            {
-                "model_state": (
-                    model.state_dict()
-                ),
-                "normalizer": saved,
-                "config": config,
-                "epoch": epoch,
-                "val_loss": val_loss,
-            },
-            args.out / "best.pt",
+        from packages.world_model.checkpoint_io import (
+            dump_temporal_normalizer_state,
         )
+
+        payload = {
+            "model_state": (
+                model.state_dict()
+            ),
+            "normalizer": saved,
+            "config": config,
+            "epoch": epoch,
+            "val_loss": val_loss,
+        }
+        temporal_state = dump_temporal_normalizer_state(
+            model.dynamics.observation
+        )
+        if temporal_state is not None:
+            payload["temporal_normalizer_state"] = temporal_state
+        torch.save(payload, args.out / "best.pt")
 
     # 将原始预训练模型保留为 epoch 0 候选。
     # 防止联合训练导致预测能力退化。

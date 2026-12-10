@@ -376,6 +376,8 @@ def main():
         ),
         "dynamics_config": source_config,
         "dynamics_epoch": checkpoint["epoch"],
+        "encoder_config": source_config.get("encoder_config"),
+        "decoder_config": source_config.get("decoder_config"),
         "encoder_frozen": True,
         "dynamics_frozen": True,
         "latent_dim": model.latent_dim,
@@ -510,20 +512,27 @@ def main():
 
             # 保存完整 O+D+P 权重。
             # 后续推理无需依赖独立的 O/D 文件。
-            torch.save(
-                {
-                    "model_state": (
-                        model.state_dict()
-                    ),
-                    "normalizer": (
-                        saved_normalizer
-                    ),
-                    "config": config,
-                    "epoch": epoch,
-                    "val_loss": val_loss,
-                },
-                args.out / "best.pt",
+            from packages.world_model.checkpoint_io import (
+                dump_temporal_normalizer_state,
             )
+
+            payload = {
+                "model_state": (
+                    model.state_dict()
+                ),
+                "normalizer": (
+                    saved_normalizer
+                ),
+                "config": config,
+                "epoch": epoch,
+                "val_loss": val_loss,
+            }
+            temporal_state = dump_temporal_normalizer_state(
+                model.dynamics.observation
+            )
+            if temporal_state is not None:
+                payload["temporal_normalizer_state"] = temporal_state
+            torch.save(payload, args.out / "best.pt")
 
         else:
 

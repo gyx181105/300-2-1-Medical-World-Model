@@ -45,11 +45,6 @@ from packages.world_model.prediction_model import (
     PredictionModel,
 )
 
-from packages.world_model.residual_prediction import (
-    ResidualPredictionModel,
-)
-
-
 class WorldModelService:
 
     def __init__(
@@ -72,106 +67,92 @@ class WorldModelService:
 
         run_config = checkpoint["config"]
         probabilistic = run_config["model"] == "MWM-U"
-        config = run_config["world_model_config"] if probabilistic else run_config
+        config = (
+            run_config["world_model_config"]
+            if probabilistic
+            else run_config
+        )
 
         if config["model"] not in ("MWM-P", "MWM-J"):
             raise ValueError("需要 MWM-P 或 MWM-J 完整模型权重")
 
-        if config["model"] == "MWM-J" and config.get("prediction_mode") != "residual":
+        if (
+            config["model"] == "MWM-J"
+            and config.get("prediction_mode") != "residual"
+        ):
             raise ValueError("联合模型必须使用残差预测模式")
 
-        if config["feature_keys"] != list(
-            CLINICAL_FEATURE_KEYS
-        ):
+        if config["feature_keys"] != list(CLINICAL_FEATURE_KEYS):
             raise ValueError("特征顺序不一致")
 
         self.device = torch.device(device)
-
         self.config = run_config
-
-        self.normalizer = (
-            FeatureNormalizer.from_state_dict(
-                checkpoint["normalizer"]
-            )
+        self.normalizer = FeatureNormalizer.from_state_dict(
+            checkpoint["normalizer"]
         )
 
-        state = checkpoint["model_state"]
-        if probabilistic:
-            state = {k.removeprefix("world_model."): v for k, v in state.items() if k.startswith("world_model.")}
+        prediction_mode = config.get("prediction_mode", "absolute")
+        if prediction_mode == "residual":
+            from packages.world_model.joint_model import JointWorldModel
 
-        d_config = config["dynamics_config"]
+            if probabilistic:
+                # MWM-U wraps a residual joint/world model; reuse J loader via nested config.
+                import os
+                import tempfile
 
-        encoder_weight = state[
-            "dynamics.observation.encoder.gru.weight_hh_l0"
-        ]
+                from packages.world_model.uncertainty_model import (
+                    UncertaintyModel,
+                )
 
-        observation = ObservationModel(
-            feature_dim=FEATURE_DIM,
-            treatment_dim=TREATMENT_DIM,
-            hidden_dim=encoder_weight.shape[1],
-            latent_dim=config["latent_dim"],
-        )
+                wm_checkpoint = {
+                    "config": config,
+                    "model_state": {
+                        key.removeprefix("world_model."): value
+                        for key, value in checkpoint["model_state"].items()
+                        if key.startswith("world_model.")
+                    },
+                    "temporal_normalizer_state": checkpoint.get(
+                        "temporal_normalizer_state"
+                    ),
+                    "epoch": checkpoint.get("epoch"),
+                    "normalizer": checkpoint.get("normalizer"),
+                }
+                fd, tmp_path = tempfile.mkstemp(suffix=".pt")
+                os.close(fd)
+                try:
+                    torch.save(wm_checkpoint, tmp_path)
+                    world_model = JointWorldModel.from_checkpoint(tmp_path)
+                finally:
+                    Path(tmp_path).unlink(missing_ok=True)
 
-        dynamics = DynamicsModel(
-            observation=observation,
-            hidden_dim=d_config["hidden_dim"],
-            rollout_steps=d_config["rollout_steps"],
-            dynamics_config=d_config.get("algorithm"),
-        )
-
-        # 兼容 V0.1 和 V0.2 模型权重。
-        prediction_mode = config.get(
-            "prediction_mode",
-            "absolute",
-        )
-
-        model_classes = {
-            "absolute": PredictionModel,
-            "residual": ResidualPredictionModel,
-        }
-
-        if prediction_mode not in model_classes:
-
-            raise ValueError(
-                f"未知预测模式: {prediction_mode}"
-            )
-
-        model_class = model_classes[prediction_mode]
-
-        self.model = model_class(
-            dynamics=dynamics,
-            hidden_dim=config["hidden_dim"],
-            rollout_steps=config["rollout_steps"],
-        )
-
-        self.model.load_state_dict(
-            state,
-            strict=True,
-        )
-
-        if probabilistic:
-            from packages.world_model.uncertainty_model import UncertaintyModel
-            self.model = UncertaintyModel(
-                self.model,
-                hidden_dim=run_config["variance_hidden_dim"],
-                max_horizon=run_config["max_horizon"],
-                min_variance=run_config["min_variance"],
-            )
-            self.model.load_state_dict(checkpoint["model_state"], strict=True)
+                self.model = UncertaintyModel(
+                    world_model,
+                    hidden_dim=run_config["variance_hidden_dim"],
+                    max_horizon=run_config["max_horizon"],
+                    min_variance=run_config["min_variance"],
+                )
+                self.model.load_state_dict(
+                    checkpoint["model_state"],
+                    strict=True,
+                )
+            else:
+                self.model = JointWorldModel.from_checkpoint(
+                    checkpoint_path
+                )
+        elif prediction_mode == "absolute":
+            self.model = self._load_absolute_model(checkpoint, config)
+        else:
+            raise ValueError(f"未知预测模式: {prediction_mode}")
 
         self.model.to(self.device)
-
         self.model.eval()
 
         # MWM-C 可选校准层。
         self.calibrator = None
 
         if calibration_path is not None:
-
             if not probabilistic:
-                raise ValueError(
-                    "只有 MWM-U 支持概率校准"
-                )
+                raise ValueError("只有 MWM-U 支持概率校准")
 
             from packages.world_model.calibration_loader import (
                 load_calibration,
@@ -184,50 +165,133 @@ class WorldModelService:
                 expected_epoch=checkpoint["epoch"],
             )
 
-
-
         # 只开放独立测试集患者。
         splits = json.loads(
             (
-                checkpoint_path.parent
-                / "splits.json"
+                checkpoint_path.parent / "splits.json"
             ).read_text(encoding="utf-8")
         )
-
         test_ids = set(splits["test"])
+        data_root = Path(data_root)
 
-        trajectories = load_msp_trajectories(
-            data_root
-        )
+        if data_root.suffix == ".pt":
+            from packages.data.dataset_compiler import read_payload
 
-        self.patients = {
-            item.patient.patient_id: item
-            for item in trajectories
-            if item.patient.patient_id in test_ids
-            and len(item.visits) >= 2
-        }
+            payload = read_payload(data_root)
+            items = []
+            for split_name in ("test", "val", "train"):
+                split = payload.get("datasets", {}).get(split_name) or {}
+                items.extend(split.get("items") or [])
+            self.patients = {
+                item["patient_id"]: item
+                for item in items
+                if item["patient_id"] in test_ids
+                and int(item["length"]) >= 2
+            }
+            self._compiled = True
+        else:
+            trajectories = load_msp_trajectories(data_root)
+            self.patients = {
+                item.patient.patient_id: item
+                for item in trajectories
+                if item.patient.patient_id in test_ids
+                and len(item.visits) >= 2
+            }
+            self._compiled = False
 
         if not self.patients:
             raise ValueError("没有测试集患者")
 
+    @staticmethod
+    def _load_absolute_model(checkpoint, config):
+        """Legacy absolute MWM-P loader with transformer/temporal support."""
+        state = checkpoint["model_state"]
+        d_config = config["dynamics_config"]
+        encoder_config = config.get("encoder_config") or d_config.get(
+            "encoder_config"
+        )
+        decoder_config = config.get("decoder_config") or d_config.get(
+            "decoder_config"
+        )
+        observation_hidden = (
+            d_config.get("observation_hidden_dim")
+            or d_config.get("hidden_dim")
+            or config.get("hidden_dim")
+        )
+        gru_key = "dynamics.observation.encoder.gru.weight_hh_l0"
+        if observation_hidden is None and gru_key in state:
+            observation_hidden = state[gru_key].shape[1]
+        if observation_hidden is None:
+            raise ValueError("无法确定 observation hidden_dim")
+
+        observation = ObservationModel(
+            feature_dim=FEATURE_DIM,
+            treatment_dim=TREATMENT_DIM,
+            hidden_dim=observation_hidden,
+            latent_dim=config["latent_dim"],
+            encoder_config=encoder_config,
+            decoder_config=decoder_config,
+        )
+
+        from packages.world_model.checkpoint_io import (
+            attach_temporal_normalizer,
+            temporal_enabled,
+        )
+
+        obs_cfg = {"encoder_config": encoder_config or {}}
+        if checkpoint.get("temporal_normalizer_state") is not None or temporal_enabled(
+            obs_cfg
+        ):
+            if checkpoint.get("temporal_normalizer_state") is not None:
+                attach_temporal_normalizer(observation, checkpoint, config=obs_cfg)
+            else:
+                dyn_path = config.get("dynamics_checkpoint")
+                if not dyn_path:
+                    raise ValueError(
+                        "时间增强已启用，但 checkpoint 缺少 temporal_normalizer_state"
+                    )
+                dyn_ck = torch.load(
+                    Path(dyn_path),
+                    map_location="cpu",
+                    weights_only=True,
+                )
+                attach_temporal_normalizer(
+                    observation,
+                    dyn_ck,
+                    config=dyn_ck.get("config") or d_config,
+                )
+
+        dynamics = DynamicsModel(
+            observation=observation,
+            hidden_dim=d_config["hidden_dim"],
+            rollout_steps=d_config["rollout_steps"],
+            dynamics_config=d_config.get("algorithm"),
+        )
+        model = PredictionModel(
+            dynamics=dynamics,
+            hidden_dim=config["hidden_dim"],
+            rollout_steps=config["rollout_steps"],
+        )
+        model.load_state_dict(state, strict=True)
+        return model
     # ==================================================
     # 1. 患者列表
     # ==================================================
 
     def list_patients(self):
 
-        return [
-            {
+        rows = []
+        for patient_id, trajectory in sorted(self.patients.items()):
+            if self._compiled:
+                visits = min(int(trajectory["length"]), 24)
+            else:
+                visits = min(len(trajectory.visits), 24)
+            rows.append({
                 "patient_id": patient_id,
-                "visits": min(
-                    len(trajectory.visits),
-                    24,
-                ),
+                "visits": visits,
                 "data_source": "synthetic",
-            }
-            for patient_id, trajectory
-            in sorted(self.patients.items())
-        ]
+            })
+        return rows
 
     # ==================================================
     # 2. 获取患者原始观测
@@ -238,9 +302,36 @@ class WorldModelService:
         if patient_id not in self.patients:
             raise KeyError("患者不存在")
 
-        trajectory = self.patients[
-            patient_id
-        ]
+        trajectory = self.patients[patient_id]
+
+        if self._compiled:
+            batch = collate_trajectories([trajectory])
+            days = batch["delta_t"][0].cumsum(0) - batch["delta_t"][0, 0]
+            visits = []
+            for index, day in enumerate(days):
+                visits.append({
+                    "index": index,
+                    "day": float(day),
+                    "features": {
+                        key: (
+                            None
+                            if batch["missing"][0, index, feature_index]
+                            else float(batch["features"][0, index, feature_index])
+                        )
+                        for feature_index, key in enumerate(CLINICAL_FEATURE_KEYS)
+                    },
+                    "treatments": [
+                        modality
+                        for modality_index, modality in enumerate(TREATMENT_MODALITIES)
+                        if batch["treatment"][0, index, modality_index] > 0
+                    ],
+                })
+            return {
+                "patient_id": patient_id,
+                "data_source": "synthetic",
+                "research_only": True,
+                "visits": visits,
+            }
 
         visits = []
 
@@ -273,7 +364,6 @@ class WorldModelService:
             "research_only": True,
             "visits": visits,
         }
-
     # ==================================================
     # 3. 构造治疗条件
     # ==================================================
@@ -356,18 +446,18 @@ class WorldModelService:
         if mode not in ["replay", "simulation"]:
             raise ValueError("未知推演模式")
 
-        trajectory = self.patients[
-            patient_id
-        ]
+        trajectory = self.patients[patient_id]
 
-        dataset = MSPDataset(
-            [trajectory],
-            max_visits=24,
-        )
-
-        batch = collate_trajectories(
-            [dataset[0]]
-        )
+        if self._compiled:
+            batch = collate_trajectories([trajectory])
+        else:
+            dataset = MSPDataset(
+                [trajectory],
+                max_visits=24,
+            )
+            batch = collate_trajectories(
+                [dataset[0]]
+            )
 
         batch = normalize_batch(
             batch,
@@ -486,9 +576,7 @@ class WorldModelService:
         if not torch.isfinite(initial).all():
             raise RuntimeError("初始状态异常")
 
-        start_day = trajectory.visits[
-            start_index
-        ].observation.days_from_index
+        start_day = self.get_patient(patient_id)["visits"][start_index]["day"]
 
         predictions = []
 

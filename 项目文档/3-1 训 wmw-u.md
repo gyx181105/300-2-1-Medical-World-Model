@@ -53,8 +53,8 @@ O/D 用 `scripts/train.py --config`；P/J/U 是独立 CLI，超参见命令行�
 
 硬性规则：
 
-1. 每一步 `--data` / `--source` 必须是**同一份**数据。  
-2. `--out` 默认须为空目录；同名重跑请加 `--force`（会清空该目录）。  
+1. 每一步 `--data` / `--source` 必须是**同一份**数据。
+2. `--out` 默认须为空目录；同名重跑请加 `--force`（会清空该目录）。
 3. 上游 `splits.json`、normalizer 会与当前数据核对，不一致会失败。
 
 ---
@@ -83,7 +83,7 @@ PYTHONPATH=. python scripts/train_prediction.py \
   --dynamics artifacts/experiments/mwm-v1-candidate-01/dynamics \
   --prediction-mode residual \
   --out artifacts/mwm-p-v02 \
-  --epochs 100 \
+  --epochs 30 \
   --patience 15 \
   --device auto \
   --force
@@ -102,7 +102,7 @@ PYTHONPATH=. python scripts/train_joint.py \
   --data artifacts/datasets/msp-v-10000.pt \
   --prediction artifacts/mwm-p-v02 \
   --out artifacts/mwm-j-v01 \
-  --epochs 50 \
+  --epochs 30 \
   --patience 10 \
   --device auto \
   --force
@@ -119,7 +119,7 @@ PYTHONPATH=. python scripts/train_uncertainty.py \
   --data artifacts/datasets/msp-v-10000.pt \
   --joint artifacts/mwm-j-v01 \
   --out artifacts/mwm-u-v01 \
-  --epochs 100 \
+  --epochs 30 \
   --patience 15 \
   --device auto \
   --force
@@ -158,10 +158,10 @@ PYTHONPATH=. python scripts/calibrate_uncertainty.py \
 
 ## 8. 第 5 步 · 在 Studio 看灰带
 
-1. 确认后端在跑（如 `uvicorn apps.back.studio:app --port 8001`）。  
-2. 打开 `http://127.0.0.1:5173/simulation`。  
-3. **Model** 选 `mwm-u-v01`（不要选 `experiments/.../dynamics`）。  
-4. 选患者 → **Run forecast**。  
+1. 确认后端在跑（如 `uvicorn apps.back.studio:app --port 8001`）。
+2. 打开 `http://127.0.0.1:5173/simulation`。
+3. **Model** 选 `mwm-u-v01`（不要选 `experiments/.../dynamics`）。
+4. 选患者 → **Run forecast**。
 5. 区间方法：无校准时用 **Gaussian**；有 MWM-C 后可切 **Conformal**。
 
 若仍无灰带：多半仍选中了 MWM-D（点预测 only）。表里 `90% Lower/Upper` 为 `—` 即未返回 `intervals`。

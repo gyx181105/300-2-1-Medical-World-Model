@@ -10,6 +10,7 @@ import {
   FlaskConical,
   LayoutDashboard,
   Network,
+  Orbit,
   ScatterChart,
   Syringe,
   Users,
@@ -58,6 +59,7 @@ export const navGroups: NavGroup[] = [
   {
     label: "世界模型",
     items: [
+      { href: "/digital-twin", label: "数字孪生", icon: Orbit },
       { href: "/world-model", label: "病程预测", icon: Activity },
       { href: "/simulation", label: "治疗情景", icon: FlaskConical },
       { href: "/training", label: "训练监控", icon: ChartLine },

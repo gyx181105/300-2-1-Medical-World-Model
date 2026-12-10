@@ -4,7 +4,6 @@ import {
   Bar,
   BarChart,
   CartesianGrid,
-  Cell,
   ResponsiveContainer,
   Tooltip,
   XAxis,
@@ -72,12 +71,51 @@ type FeasibilityReport = {
   treatment_hits: Record<string, number>
 }
 
-type TabId = "overview" | "features" | "patients" | "gap"
+type ExtractedHit = {
+  feature: string
+  value: number | null
+  raw: string
+  censored: string | null
+  evidence: string
+  source_field: string | null
+}
+
+type ExtractPatient = {
+  patient_sn: string
+  main_diagnosis: string | null
+  age: string | null
+  gender: string | null
+  features: Record<string, number>
+  missing_mask: Record<string, boolean>
+  extractions: ExtractedHit[]
+  treatments: string[]
+  treatment_evidence: Record<string, string>
+  n_features_observed: number
+  coverage: number
+  notes: string[]
+}
+
+type ExtractReport = {
+  source: string
+  method: string
+  research_only: boolean
+  disclaimer: string
+  n_patients: number
+  clinical_feature_keys: string[]
+  mean_feature_coverage: number
+  feature_hit_counts: Record<string, number>
+  feature_hit_rates: Record<string, number>
+  treatment_counts: Record<string, number>
+  patients: ExtractPatient[]
+}
+
+type TabId = "overview" | "features" | "patients" | "extract" | "gap"
 
 const TABS: { id: TabId; label: string }[] = [
   { id: "overview", label: "结论总览" },
   { id: "features", label: "特征覆盖" },
   { id: "patients", label: "患者切片" },
+  { id: "extract", label: "书写抽取" },
   { id: "gap", label: "缺口与导出建议" },
 ]
 
@@ -109,6 +147,16 @@ const FEATURE_LABELS: Record<string, string> = {
   tumor_size_cm: "Tumor size",
   tumor_number: "Tumor #",
 }
+
+/** 图表仅用 primary + slate，避免紫/青绿同屏抢戏 */
+const CHART = {
+  primary: "#5445de",
+  secondary: "#94a3b8",
+  grid: "rgba(148, 163, 184, 0.18)",
+  tick: "#94a3b8",
+  tooltipBg: "hsl(var(--background))",
+  tooltipBorder: "hsl(var(--border))",
+} as const
 
 function statusTone(status: string): {
   badge: string
@@ -156,6 +204,7 @@ function shortId(id: string): string {
 export default function HospitalDataFeasibility() {
   const [tab, setTab] = useState<TabId>("overview")
   const [selectedPatient, setSelectedPatient] = useState(0)
+  const [extractPatient, setExtractPatient] = useState(0)
 
   const list = useQuery({
     queryKey: ["hospital-reports"],
@@ -174,6 +223,13 @@ export default function HospitalDataFeasibility() {
         `/api/v1/hospital-data/feasibility?report=${encodeURIComponent(reportName)}`
       ),
     enabled: !!list.data?.default || list.isSuccess,
+  })
+
+  const extract = useQuery({
+    queryKey: ["hospital-narrative-extract"],
+    queryFn: () =>
+      getJson<ExtractReport>("/api/v1/hospital-data/narrative-extract"),
+    enabled: list.isSuccess,
   })
 
   const data = report.data
@@ -203,6 +259,16 @@ export default function HospitalDataFeasibility() {
       .map(([key, count]) => ({ key, count }))
       .sort((a, b) => b.count - a.count)
   }, [data])
+
+  const extractChart = useMemo(() => {
+    if (!extract.data) return []
+    return extract.data.clinical_feature_keys.map((key) => ({
+      key,
+      label: FEATURE_LABELS[key] ?? key,
+      count: extract.data!.feature_hit_counts[key] ?? 0,
+      rate: extract.data!.feature_hit_rates[key] ?? 0,
+    }))
+  }, [extract.data])
 
   const patient = data?.patients[selectedPatient]
 
@@ -293,6 +359,16 @@ export default function HospitalDataFeasibility() {
               selectedPatient={selectedPatient}
               setSelectedPatient={setSelectedPatient}
               patient={patient}
+            />
+          )}
+          {tab === "extract" && (
+            <ExtractTab
+              extract={extract.data}
+              loading={extract.isPending}
+              error={extract.error}
+              chart={extractChart}
+              selected={extractPatient}
+              setSelected={setExtractPatient}
             />
           )}
           {tab === "gap" && <GapTab data={data} />}
@@ -405,28 +481,55 @@ function OverviewTab({
           <div className="h-64" role="img" aria-label="临床特征直接填充与文本提及对比">
             <ResponsiveContainer width="100%" height="100%">
               <BarChart data={featureChart} margin={{ top: 8, right: 8, left: 0, bottom: 8 }}>
-                <CartesianGrid strokeDasharray="3 3" strokeOpacity={0.25} />
-                <XAxis dataKey="label" tick={{ fontSize: 11 }} interval={0} angle={-25} textAnchor="end" height={56} />
-                <YAxis allowDecimals={false} tick={{ fontSize: 11 }} width={28} />
+                <CartesianGrid stroke={CHART.grid} vertical={false} />
+                <XAxis
+                  dataKey="label"
+                  tick={{ fontSize: 11, fill: CHART.tick }}
+                  axisLine={false}
+                  tickLine={false}
+                  interval={0}
+                  angle={-25}
+                  textAnchor="end"
+                  height={56}
+                />
+                <YAxis
+                  allowDecimals={false}
+                  tick={{ fontSize: 11, fill: CHART.tick }}
+                  axisLine={false}
+                  tickLine={false}
+                  width={28}
+                />
                 <Tooltip
-                  contentStyle={{ fontSize: 12 }}
+                  cursor={{ fill: "rgba(148, 163, 184, 0.08)" }}
+                  contentStyle={{
+                    fontSize: 12,
+                    background: CHART.tooltipBg,
+                    border: `1px solid ${CHART.tooltipBorder}`,
+                    borderRadius: 6,
+                  }}
                   formatter={(value, name) => [
                     value as number,
                     name === "direct" ? "行内直接填充" : "病史文本提及",
                   ]}
                 />
-                <Bar dataKey="direct" name="direct" fill="#5445de" radius={[3, 3, 0, 0]} />
-                <Bar dataKey="narrative" name="narrative" fill="#0f766e" radius={[3, 3, 0, 0]} />
+                <Bar dataKey="direct" name="direct" fill={CHART.primary} barSize={16} radius={[3, 3, 0, 0]} />
+                <Bar dataKey="narrative" name="narrative" fill={CHART.secondary} barSize={16} radius={[3, 3, 0, 0]} />
               </BarChart>
             </ResponsiveContainer>
           </div>
           <div className="mt-2 flex gap-4 text-[11px] text-muted-foreground">
             <span className="inline-flex items-center gap-1.5">
-              <span className="inline-block size-2 rounded-sm bg-[#5445de]" />
+              <span
+                className="inline-block size-2 rounded-sm"
+                style={{ background: CHART.primary }}
+              />
               行内直接填充
             </span>
             <span className="inline-flex items-center gap-1.5">
-              <span className="inline-block size-2 rounded-sm bg-[#0f766e]" />
+              <span
+                className="inline-block size-2 rounded-sm"
+                style={{ background: CHART.secondary }}
+              />
               病史文本提及
             </span>
           </div>
@@ -444,18 +547,38 @@ function OverviewTab({
                   layout="vertical"
                   margin={{ top: 8, right: 16, left: 8, bottom: 8 }}
                 >
-                  <CartesianGrid strokeDasharray="3 3" strokeOpacity={0.25} />
-                  <XAxis type="number" allowDecimals={false} tick={{ fontSize: 11 }} />
-                  <YAxis type="category" dataKey="key" width={72} tick={{ fontSize: 12 }} />
-                  <Tooltip contentStyle={{ fontSize: 12 }} />
-                  <Bar dataKey="count" name="患者数" radius={[0, 3, 3, 0]}>
-                    {treatmentChart.map((row) => (
-                      <Cell
-                        key={row.key}
-                        fill={row.key === "tace" ? "#5445de" : "#0f766e"}
-                      />
-                    ))}
-                  </Bar>
+                  <CartesianGrid stroke={CHART.grid} horizontal={false} />
+                  <XAxis
+                    type="number"
+                    allowDecimals={false}
+                    tick={{ fontSize: 11, fill: CHART.tick }}
+                    axisLine={false}
+                    tickLine={false}
+                  />
+                  <YAxis
+                    type="category"
+                    dataKey="key"
+                    width={72}
+                    tick={{ fontSize: 12, fill: CHART.tick }}
+                    axisLine={false}
+                    tickLine={false}
+                  />
+                  <Tooltip
+                    cursor={{ fill: "rgba(148, 163, 184, 0.08)" }}
+                    contentStyle={{
+                      fontSize: 12,
+                      background: CHART.tooltipBg,
+                      border: `1px solid ${CHART.tooltipBorder}`,
+                      borderRadius: 6,
+                    }}
+                  />
+                  <Bar
+                    dataKey="count"
+                    name="患者数"
+                    fill={CHART.primary}
+                    barSize={14}
+                    radius={[0, 3, 3, 0]}
+                  />
                 </BarChart>
               </ResponsiveContainer>
             </div>
@@ -506,17 +629,21 @@ function FeaturesTab({
                 <td className="py-2">
                   <div className="flex h-2 w-36 overflow-hidden rounded bg-slate-200/70 dark:bg-slate-800">
                     <div
-                      className="h-full bg-[#5445de]"
-                      style={{ width: `${Math.min(100, row.directRate * 100)}%` }}
+                      className="h-full"
+                      style={{
+                        width: `${Math.min(100, row.directRate * 100)}%`,
+                        background: CHART.primary,
+                      }}
                       title="direct"
                     />
                     <div
-                      className="h-full bg-[#0f766e]/70"
+                      className="h-full"
                       style={{
                         width: `${Math.min(
                           100 - row.directRate * 100,
                           Math.max(0, (row.narrativeRate - row.directRate) * 100)
                         )}%`,
+                        background: CHART.secondary,
                       }}
                       title="narrative beyond direct"
                     />
@@ -674,6 +801,237 @@ function PatientsTab({
                 </div>
               )
             })}
+          </div>
+        </section>
+      </div>
+    </div>
+  )
+}
+
+function ExtractTab({
+  extract,
+  loading,
+  error,
+  chart,
+  selected,
+  setSelected,
+}: {
+  extract: ExtractReport | undefined
+  loading: boolean
+  error: Error | null
+  chart: { key: string; label: string; count: number; rate: number }[]
+  selected: number
+  setSelected: (i: number) => void
+}) {
+  if (loading) {
+    return <p className="text-sm text-muted-foreground">正在读取书写抽取报告…</p>
+  }
+  if (error || !extract) {
+    return (
+      <div className="rounded-md border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-sm">
+        尚未生成抽取报告。请运行：
+        <code className="mt-1 block text-xs">
+          PYTHONPATH=. python scripts/extract_hospital_narrative.py
+        </code>
+      </div>
+    )
+  }
+
+  const patient = extract.patients[selected]
+  if (!patient) return null
+
+  return (
+    <div className="space-y-4">
+      <div className="rounded-md border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-sm">
+        {extract.disclaimer}
+        <div className="mt-1 text-[11px] text-muted-foreground">
+          method={extract.method} · research_only={String(extract.research_only)}
+        </div>
+      </div>
+
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <MetricCard
+          label="平均特征覆盖"
+          value={`${Math.round(extract.mean_feature_coverage * 100)}%`}
+          description={`10 维 × ${extract.n_patients} 人`}
+        />
+        <MetricCard
+          label="抽到检验/肿瘤"
+          value={Object.values(extract.feature_hit_counts).reduce((a, b) => a + b, 0)}
+          description="人次合计"
+        />
+        <MetricCard
+          label="治疗事件类型"
+          value={Object.keys(extract.treatment_counts).length}
+          description={Object.keys(extract.treatment_counts).join(" / ") || "—"}
+        />
+        <MetricCard
+          label="可对齐 Δt"
+          value="否"
+          description="数值未绑 visit 时间"
+        />
+      </div>
+
+      <section className="panel p-4">
+        <h2 className="mb-3 text-sm font-semibold">抽取命中（人数）</h2>
+        <div className="h-56" role="img" aria-label="书写抽取特征命中人数">
+          <ResponsiveContainer width="100%" height="100%">
+            <BarChart data={chart} margin={{ top: 8, right: 8, left: 0, bottom: 8 }}>
+              <CartesianGrid stroke={CHART.grid} vertical={false} />
+              <XAxis
+                dataKey="label"
+                tick={{ fontSize: 11, fill: CHART.tick }}
+                axisLine={false}
+                tickLine={false}
+                interval={0}
+                angle={-25}
+                textAnchor="end"
+                height={56}
+              />
+              <YAxis
+                allowDecimals={false}
+                tick={{ fontSize: 11, fill: CHART.tick }}
+                axisLine={false}
+                tickLine={false}
+                width={28}
+              />
+              <Tooltip
+                cursor={{ fill: "rgba(148, 163, 184, 0.08)" }}
+                contentStyle={{
+                  fontSize: 12,
+                  background: CHART.tooltipBg,
+                  border: `1px solid ${CHART.tooltipBorder}`,
+                  borderRadius: 6,
+                }}
+                formatter={(value, _n, item) => [
+                  `${value} 人 (${Math.round(((item?.payload as { rate?: number })?.rate ?? 0) * 100)}%)`,
+                  "命中",
+                ]}
+              />
+              <Bar dataKey="count" fill={CHART.primary} barSize={18} radius={[3, 3, 0, 0]} />
+            </BarChart>
+          </ResponsiveContainer>
+        </div>
+      </section>
+
+      <div className="grid gap-4 lg:grid-cols-[240px_1fr]">
+        <section className="panel space-y-1 p-2">
+          {extract.patients.map((p, i) => (
+            <button
+              key={p.patient_sn}
+              type="button"
+              onClick={() => setSelected(i)}
+              className={`w-full rounded px-3 py-2 text-left text-sm ${
+                i === selected
+                  ? "bg-[#5445de]/10 text-[#5445de]"
+                  : "text-muted-foreground hover:bg-muted/60"
+              }`}
+            >
+              <div className="font-mono text-xs">{shortId(p.patient_sn)}</div>
+              <div className="mt-0.5 text-[11px]">
+                覆盖 {Math.round(p.coverage * 100)}% · {p.n_features_observed}/10
+              </div>
+            </button>
+          ))}
+        </section>
+
+        <section className="panel space-y-4 p-4">
+          <div>
+            <h2 className="text-sm font-semibold">
+              {patient.main_diagnosis ?? "患者抽取结果"}
+            </h2>
+            <p className="mt-1 font-mono text-xs text-muted-foreground">
+              {patient.patient_sn}
+            </p>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
+            {extract.clinical_feature_keys.map((key) => {
+              const missing = patient.missing_mask[key]
+              const hit = patient.extractions.find((e) => e.feature === key)
+              return (
+                <div
+                  key={key}
+                  className={`rounded-md border px-2 py-2 text-center ${
+                    missing
+                      ? "border-border bg-muted/20"
+                      : "border-emerald-500/30 bg-emerald-500/10"
+                  }`}
+                >
+                  <div className="font-mono text-[11px]">
+                    {FEATURE_LABELS[key] ?? key}
+                  </div>
+                  <div className="mt-1 text-sm font-medium">
+                    {missing
+                      ? "—"
+                      : `${hit?.censored ?? ""}${hit?.value ?? patient.features[key]}`}
+                  </div>
+                </div>
+              )
+            })}
+          </div>
+
+          <div>
+            <div className="mb-2 text-xs text-muted-foreground">治疗 a_t</div>
+            <div className="flex flex-wrap gap-1.5">
+              {patient.treatments.length === 0 && (
+                <span className="text-sm text-muted-foreground">无</span>
+              )}
+              {patient.treatments.map((t) => (
+                <span
+                  key={t}
+                  className="rounded bg-[#5445de]/10 px-2 py-0.5 text-xs text-[#5445de]"
+                  title={patient.treatment_evidence[t]}
+                >
+                  {t}
+                </span>
+              ))}
+            </div>
+          </div>
+
+          {patient.notes.length > 0 && (
+            <ul className="space-y-1 text-xs text-amber-800 dark:text-amber-200">
+              {patient.notes.map((n) => (
+                <li key={n}>⚠ {n}</li>
+              ))}
+            </ul>
+          )}
+
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[520px] text-left text-sm">
+              <thead>
+                <tr className="border-b border-border text-xs text-muted-foreground">
+                  <th className="py-2 font-medium">Feature</th>
+                  <th className="py-2 font-medium">Value</th>
+                  <th className="py-2 font-medium">Field</th>
+                  <th className="py-2 font-medium">Evidence</th>
+                </tr>
+              </thead>
+              <tbody>
+                {patient.extractions.length === 0 && (
+                  <tr>
+                    <td colSpan={4} className="py-3 text-muted-foreground">
+                      未抽到数值特征
+                    </td>
+                  </tr>
+                )}
+                {patient.extractions.map((e) => (
+                  <tr key={`${e.feature}-${e.raw}`} className="border-b border-border/60">
+                    <td className="py-2 font-mono text-xs">{e.feature}</td>
+                    <td className="py-2">
+                      {e.censored ?? ""}
+                      {e.value}
+                    </td>
+                    <td className="py-2 text-xs text-muted-foreground">
+                      {e.source_field ?? "—"}
+                    </td>
+                    <td className="py-2 text-xs text-muted-foreground">
+                      «{e.evidence}»
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
         </section>
       </div>

@@ -102,13 +102,34 @@ def calibration_for(checkpoint: Path):
     return None
 
 
+def resolve_data_root(checkpoint: Path) -> Path:
+    """Prefer the dataset recorded in the checkpoint config (supports compiled .pt)."""
+    try:
+        config = json.loads((checkpoint.parent / "config.json").read_text())
+    except (OSError, json.JSONDecodeError, TypeError):
+        return DATA_ROOT
+
+    raw = config.get("data")
+    if not raw and config.get("model") == "MWM-U":
+        raw = (config.get("world_model_config") or {}).get("data")
+    if not raw:
+        raw = (config.get("dynamics_config") or {}).get("data")
+    if not raw:
+        return DATA_ROOT
+
+    path = Path(raw)
+    if not path.is_absolute():
+        path = (ROOT / path).resolve()
+    return path if path.exists() else DATA_ROOT
+
+
 @lru_cache(maxsize=3)
 def load_service(checkpoint: Path, revision: int, calibration: Path | None = None, calibration_revision: str = ""):
     from packages.world_model.inference import WorldModelService
 
     return WorldModelService(
         checkpoint_path=checkpoint,
-        data_root=DATA_ROOT,
+        data_root=resolve_data_root(checkpoint),
         device="cpu",
         calibration_path=calibration,
     )
@@ -169,7 +190,7 @@ def status():
                        "calibration_id": calibration.parent.name if calibration else None})
     return {
         "models": models,
-        "ready": any(m["id"].startswith("d:") for m in models) or (bool(models) and (DATA_ROOT / "manifest.json").is_file()),
+        "ready": bool(models),
         "research_only": True,
         "data_source": "synthetic",
         "model": "MWM-O+D+P",

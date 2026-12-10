@@ -196,17 +196,62 @@ class JointWorldModel(ResidualPredictionModel):
             )
 
         state = checkpoint["model_state"]
-
-        observation_hidden = state[
-            "dynamics.observation.encoder.gru.weight_hh_l0"
-        ].shape[1]
+        encoder_config = config.get("encoder_config") or dynamics_config.get(
+            "encoder_config"
+        )
+        decoder_config = config.get("decoder_config") or dynamics_config.get(
+            "decoder_config"
+        )
+        observation_hidden = (
+            dynamics_config.get("observation_hidden_dim")
+            or dynamics_config.get("hidden_dim")
+            or config.get("hidden_dim")
+        )
+        gru_key = "dynamics.observation.encoder.gru.weight_hh_l0"
+        if observation_hidden is None and gru_key in state:
+            # Legacy GRU checkpoints without observation_hidden_dim.
+            observation_hidden = state[gru_key].shape[1]
+        if observation_hidden is None:
+            raise ValueError("无法确定 observation hidden_dim")
 
         observation = ObservationModel(
             feature_dim=FEATURE_DIM,
             treatment_dim=TREATMENT_DIM,
             hidden_dim=observation_hidden,
             latent_dim=config["latent_dim"],
+            encoder_config=encoder_config,
+            decoder_config=decoder_config,
         )
+
+        from packages.world_model.checkpoint_io import (
+            attach_temporal_normalizer,
+            temporal_enabled,
+        )
+        from pathlib import Path
+
+        obs_cfg = {"encoder_config": encoder_config or {}}
+        if checkpoint.get("temporal_normalizer_state") is not None or temporal_enabled(
+            obs_cfg
+        ):
+            if checkpoint.get("temporal_normalizer_state") is not None:
+                attach_temporal_normalizer(observation, checkpoint, config=obs_cfg)
+            else:
+                # Older MWM-P saves may omit temporal_normalizer_state; reload from D.
+                dyn_path = config.get("dynamics_checkpoint")
+                if not dyn_path:
+                    raise ValueError(
+                        "时间增强已启用，但 checkpoint 缺少 temporal_normalizer_state"
+                    )
+                dyn_ck = torch.load(
+                    Path(dyn_path),
+                    map_location="cpu",
+                    weights_only=True,
+                )
+                attach_temporal_normalizer(
+                    observation,
+                    dyn_ck,
+                    config=dyn_ck.get("config") or dynamics_config,
+                )
 
         dynamics = JointDynamicsModel(
             observation=observation,

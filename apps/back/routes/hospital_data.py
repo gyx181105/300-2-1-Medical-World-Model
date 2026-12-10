@@ -13,6 +13,7 @@ router = APIRouter(prefix="/api/v1/hospital-data", tags=["Hospital Data"])
 
 REPORTS_DIR = ARTIFACTS_DIR / "reports"
 DEFAULT_REPORT = "hospital_csv_feasibility.json"
+DEFAULT_EXTRACT = "hospital_narrative_extract.json"
 
 
 def _safe_report_path(name: str) -> Path:
@@ -44,3 +45,13 @@ def feasibility(report: str = DEFAULT_REPORT):
         return json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
         raise HTTPException(422, "Failed to read report") from exc
+
+
+@router.get("/narrative-extract")
+def narrative_extract(report: str = DEFAULT_EXTRACT):
+    """书写文本抽取预览（regex 启发式，research_only）。"""
+    path = _safe_report_path(report)
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise HTTPException(422, "Failed to read extract report") from exc

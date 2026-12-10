@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react"
+import { useEffect, useMemo, useState } from "react"
 import { useQuery, useMutation } from "@tanstack/react-query"
 import { ComposedChart, Area, Line, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ReferenceLine, ResponsiveContainer } from "recharts"
 import { Button } from "@/components/ui/button"
@@ -18,6 +18,49 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 }
 const units: Record<string,string> = { afp:"ng/mL", alt:"U/L", ast:"U/L", tbil:"μmol/L", albumin:"g/L", inr:"", platelet:"×10⁹/L", creatinine:"mg/dL", tumor_size_cm:"cm", tumor_number:"count" }
 const fmt = (v: number | null | undefined) => v == null ? "—" : v.toLocaleString(undefined,{maximumFractionDigits: 3})
+// Local PCA over the displayed trajectories, using a shared centered Gram matrix.
+// Jacobi eigensolver is inexpensive here: only a few forecast frames per scenario.
+function projectStates(rows:number[][]) {
+  const n=rows.length,d=rows[0]?.length??0
+  if(n<2||!d||rows.some(r=>r.length!==d||r.some(v=>!Number.isFinite(v)))) return null
+  const mean=Array.from({length:d},(_,j)=>rows.reduce((a,r)=>a+r[j],0)/n)
+  const centered=rows.map(r=>r.map((v,j)=>v-mean[j]))
+  const gram=centered.map(a=>centered.map(b=>a.reduce((sum,v,j)=>sum+v*b[j],0)))
+  const vectors:number[][]=Array.from({length:n},(_,i)=>Array.from({length:n},(_,j)=>i===j?1:0))
+  for(let iter=0;iter<100*n*n;iter++){
+    let p=0,q=1
+    for(let i=0;i<n;i++)for(let j=i+1;j<n;j++)if(Math.abs(gram[i][j])>Math.abs(gram[p][q])){p=i;q=j}
+    if(Math.abs(gram[p][q])<=1e-12*Math.max(1,...gram.map((r,i)=>Math.abs(r[i]))))break
+    const angle=.5*Math.atan2(2*gram[p][q],gram[q][q]-gram[p][p]),c=Math.cos(angle),s=Math.sin(angle)
+    const pp=gram[p][p],qq=gram[q][q],pq=gram[p][q]
+    for(let k=0;k<n;k++)if(k!==p&&k!==q){const a=gram[k][p],b=gram[k][q];gram[k][p]=gram[p][k]=c*a-s*b;gram[k][q]=gram[q][k]=s*a+c*b}
+    gram[p][p]=c*c*pp-2*s*c*pq+s*s*qq;gram[q][q]=s*s*pp+2*s*c*pq+c*c*qq;gram[p][q]=gram[q][p]=0
+    for(let k=0;k<n;k++){const a=vectors[k][p],b=vectors[k][q];vectors[k][p]=c*a-s*b;vectors[k][q]=s*a+c*b}
+  }
+  const order=Array.from({length:n},(_,i)=>i).sort((a,b)=>gram[b][b]-gram[a][a])
+  const eigen=order.map(i=>Math.max(0,gram[i][i])),total=eigen.reduce((a,b)=>a+b,0)
+  if(total<=1e-12)return null
+  return {points:rows.map((_,i)=>({x:vectors[i][order[0]]*Math.sqrt(eigen[0]),y:vectors[i][order[1]]*Math.sqrt(eigen[1])})),variance:[eigen[0]/total,eigen[1]/total]}
+}
+function StateSpace({paths,frame,onFrame}:{paths:{name:string;states:number[][]}[];frame:number;onFrame:(i:number)=>void}){
+  // Fit once per result set, never per playback frame.
+  const projection=useMemo(()=>projectStates(paths.flatMap(p=>p.states)),[paths])
+  if(!projection)return <section className="panel p-5 text-sm muted">当前隐状态不足以形成有效二维 PCA 投影。</section>
+  const pts=projection.points
+  const minX=Math.min(...pts.map(p=>p.x)),maxX=Math.max(...pts.map(p=>p.x)),minY=Math.min(...pts.map(p=>p.y)),maxY=Math.max(...pts.map(p=>p.y))
+  const scale=Math.min(510/Math.max(maxX-minX,1e-9),230/Math.max(maxY-minY,1e-9))
+  const x=(v:number)=>300+(v-(minX+maxX)/2)*scale,y=(v:number)=>150-(v-(minY+maxY)/2)*scale
+  let offset=0
+  const groups=paths.map(p=>{const points=pts.slice(offset,offset+p.states.length);offset+=p.states.length;return {...p,points}})
+  return <section className="panel p-5"><div className="flex flex-wrap justify-between gap-3"><div><p className="text-xs muted tracking-widest">PATIENT STATE SPACE / PCA</p><h2 className="text-lg font-semibold mt-1">二维患者状态空间</h2></div><span className="text-xs muted">二维解释方差 {((projection.variance[0]+projection.variance[1])*100).toFixed(1)}%</span></div>
+  <svg viewBox="0 0 600 320" className="w-full max-h-[420px] mt-4" role="img" aria-label="真实隐状态 PCA 轨迹">
+  {[40,100,160,220,280].map(v=><line key={v} x1="35" x2="565" y1={v} y2={v} stroke="#888" strokeOpacity=".13"/>)}{[50,150,250,350,450,550].map(v=><line key={v} x1={v} x2={v} y1="25" y2="285" stroke="#888" strokeOpacity=".13"/>)}
+  {groups.map((g,i)=><g key={i}><polyline points={g.points.map(p=>x(p.x)+","+y(p.y)).join(" ")} fill="none" stroke={i===0?"#d12436":i===1?"#777":"#aaa"} strokeWidth={i===0?2.5:1.8} strokeDasharray={i===0?undefined:i===1?"6 4":"2 4"}/>{g.points.map((p,j)=><g key={j}><circle cx={x(p.x)} cy={y(p.y)} r={j===frame?6:3} fill={i===0?"#d12436":"#888"} opacity={j===frame?1:.6}><title>{g.name} · T+{j} · PC1 {p.x.toFixed(3)} · PC2 {p.y.toFixed(3)}</title></circle>{i===0&&<text x={x(p.x)+8} y={y(p.y)-8} fontSize="10" fill="currentColor">{j===0?"当前":"T+"+j}</text>}</g>)}</g>)}
+  <text x="565" y="310" textAnchor="end" fontSize="11" fill="#888">PC1 · {(projection.variance[0]*100).toFixed(1)}%</text><text x="35" y="15" fontSize="11" fill="#888">PC2 · {(projection.variance[1]*100).toFixed(1)}%</text></svg>
+  <div className="flex flex-wrap gap-4 text-xs muted">{groups.map((g,i)=><span key={i}><span style={{color:i===0?"#d12436":"#888"}}>● </span>{g.name}</span>)}</div>
+  <div className="flex flex-wrap gap-2 mt-4">{paths[0].states.map((_,i)=><button key={i} onClick={()=>onFrame(i)} aria-pressed={frame===i} className="rounded border px-3 py-1 text-xs" style={{borderColor:frame===i?"#d12436":undefined}}>{i===0?"当前":"T+"+i}</button>)}</div>
+  <p className="text-xs muted mt-3">仅对本次展示的真实隐状态联合拟合 PCA；不同请求的坐标不可直接比较。二维投影可能丢失信息，方向与距离不代表临床风险或疗效。</p></section>
+}
 export default function SimulationPage() {
   const [selectedModel,setSelectedModel] = useState("")
   const [patient,setPatient] = useState("")
@@ -73,6 +116,7 @@ export default function SimulationPage() {
   const activeState = activeFrame===0 ? result?.history.at(-1)?.features : result?.predictions[activeFrame-1]?.features
   const labels: Record<string,string> = {afp:"甲胎蛋白",alt:"谷丙转氨酶",ast:"谷草转氨酶",tbil:"总胆红素",albumin:"白蛋白",inr:"INR",platelet:"血小板",creatinine:"肌酐",tumor_size_cm:"肿瘤直径",tumor_number:"肿瘤数量"}
   const latent = result ? [result.initial_latent,...result.predictions.map(p=>p.latent)] : []
+  const statePaths = useMemo(()=>result?[{name:result.mode==="replay"?"历史回放":"选定情景",states:[result.initial_latent,...result.predictions.map(p=>p.latent)]},...(mutation.data?.scenarios??[]).map(q=>({name:q.modality,states:[q.result.initial_latent,...q.result.predictions.map(p=>p.latent)]}))]:[],[result,mutation.data])
   const scale = Math.max(0.000001,...latent.flat().map(Math.abs))
   const frameCount = result?.predictions.length ?? 0
   useEffect(()=>{
@@ -140,6 +184,7 @@ export default function SimulationPage() {
       {scenarios.length>0 && <section className="panel p-5"><h2 className="font-semibold">治疗情景分支 · {labels[feature]??feature}</h2><p className="text-xs muted mt-1">相同患者、起点与预测时间；仅比较模型响应，不代表因果疗效。</p><div className="grid gap-3 mt-4 md:grid-cols-3">{[{modality,result},...scenarios].map((s,i)=><div key={s.modality} className="border rounded-lg p-3"><p className="text-xs muted">{i===0?"选定条件 · ":"对照条件 · "}{s.modality}</p><p className="text-xl font-semibold mt-2">{fmt(activeFrame===0?s.result.history.at(-1)?.features[feature]:s.result.predictions[activeFrame-1]?.features[feature])} <span className="text-xs muted">{units[feature]}</span></p><svg viewBox="0 0 160 50" className="w-full mt-2" role="img" aria-label="情景预测趋势">{(()=>{const a=[s.result.history.at(-1)?.features[feature],...s.result.predictions.map(p=>p.features[feature])];const all=[result,...scenarios.map(q=>q.result)].flatMap(q=>[q.history.at(-1)?.features[feature],...q.predictions.map(p=>p.features[feature])]).filter((v):v is number=>typeof v==="number"&&Number.isFinite(v));const lo=Math.min(...all),hi=Math.max(...all);return a.slice(1).map((v,j)=>typeof v==="number"&&typeof a[j]==="number"?<line key={j} x1={5+j*150/(a.length-1)} x2={5+(j+1)*150/(a.length-1)} y1={45-40*(a[j]!-lo)/(hi-lo||1)} y2={45-40*(v-lo)/(hi-lo||1)} stroke={i===0?"#d12436":"#888"} strokeWidth="2"/>:null)})()}</svg></div>)}</div></section>}
       <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">{[["Model",modelId + (result.model_version ? " · " + result.model_version : "")],["Patient",result.patient_id],["Latent dimensions",result.initial_latent.length],["Forecast steps",result.predictions.length],["Calibration",result.calibrated===true?"Conformal":result.calibrated===false?"Gaussian":"N/A"]].map(([k,v])=><div key={k} className="panel p-4"><div className="text-xs muted">{k}</div><div className="text-xl font-semibold mt-2">{v}</div></div>)}</div>
       <section className="panel p-5"><div className="flex justify-between items-center gap-3 mb-4"><h2 className="text-sm font-semibold">未来临床轨迹</h2><select className="control" value={feature} onChange={e=>setFeature(e.target.value)}>{Object.keys(units).map(k=><option key={k} value={k}>{labels[k]??k}</option>)}</select></div>{result.predictions.some(p=>p.intervals) && <div className="flex gap-3 items-center mb-3"><select className="control" value={level} onChange={e=>setLevel(e.target.value)}><option value="all">All intervals · 80 / 90 / 95%</option>{["80","90","95"].map(v=><option key={v} value={v}>{v}% PI</option>)}</select><span className="text-xs muted">{result.calibrated?"患者级 Conformal 校准 · 按步长及指标分别覆盖":"未经校准 · 边际预测区间"} · 非临床风险保证 · 起点收拢仅为视觉连接</span></div>}{alternate && <p className={`text-xs mb-3 ${pointsEqual?"muted":"text-red-500"}`}>{pointsEqual?"Point predictions and latent states identical":"Point/latent equality check failed"} · Shared axis · dashed band: alternate method</p>}<p className="text-xs muted mb-3">{result.coverage_warning}</p><p className="text-xs muted mb-3">{feature} · {units[feature]} · Day from index</p><ResponsiveContainer width="100%" height={320}><ComposedChart data={chart}><CartesianGrid stroke="var(--border)" vertical={false}/><XAxis dataKey="day" type="number" domain={["dataMin","dataMax"]}/><YAxis domain={["auto","auto"]}/><Tooltip/><Legend/><ReferenceLine x={result.start_day} stroke="#888" strokeDasharray="4 4"/>{activeFrame>0 && <ReferenceLine x={activeDay} stroke="#d12436" strokeWidth={1.5} label={{value:"当前播放位置",fontSize:10,fill:"#d12436"}}/>}{hasIntervals && levels.filter(l=>level==="all"||level===l).map(l=><Area key={l} type="linear" dataKey={"band"+l} name={`${l}% PI`} stroke="none" fill="#dc2626" fillOpacity={level==="all" ? (l==="95"?0.09:l==="90"?0.14:0.22) : 0.22} connectNulls={false} isAnimationActive={false}/>)}{alternate && <Area dataKey="alternateBand" name={`${alternate.calibrated?"Conformal":"Gaussian"} ${level==="all"?"90":level}% PI · comparison`} type="linear" stroke="#a1a1aa" strokeDasharray="4 4" fill="#a1a1aa" fillOpacity={0.08} connectNulls={false} isAnimationActive={false}/>}<Line isAnimationActive={false} dataKey="history" name="历史观测" stroke="#777777" connectNulls={false}/><Line isAnimationActive={false} dataKey="actual" name="后续观测" stroke="#222222" connectNulls={false}/><Line isAnimationActive={false} dataKey="prediction" name="模型预测" stroke="#dc2626" connectNulls={false}/></ComposedChart></ResponsiveContainer></section>
+      <StateSpace paths={statePaths} frame={activeFrame} onFrame={i=>{setPlaying(false);setFrame(i)}}/>
       <section className="panel p-5"><div className="flex items-center justify-between gap-3"><div><p className="text-xs muted tracking-widest">STATE SPACE / LATENT DYNAMICS</p><h2 className="mt-1 text-lg font-semibold">患者隐状态演化</h2></div><span className="text-xs muted">{result.initial_latent.length} 维</span></div>
       <div className="grid gap-5 lg:grid-cols-2 mt-5">
         <div><p className="text-sm font-medium">距离初始状态的变化</p><svg viewBox="0 0 420 160" className="w-full mt-2" role="img" aria-label="隐状态到初始状态的欧氏距离">{[30,60,90,120].map(y=><line key={y} x1="35" x2="405" y1={y} y2={y} stroke="#888" strokeOpacity=".18"/>)}<polyline points={distances.map((v,i)=>(35+i*370/Math.max(1,frameCount))+","+(120-v/maxDistance*90)).join(" ")} fill="none" stroke="#888" strokeWidth="1.5"/><polyline points={distances.slice(0,activeFrame+1).map((v,i)=>(35+i*370/Math.max(1,frameCount))+","+(120-v/maxDistance*90)).join(" ")} fill="none" stroke="#d12436" strokeWidth="2.5"/>{distances.map((v,i)=><g key={i}><circle cx={35+i*370/Math.max(1,frameCount)} cy={120-v/maxDistance*90} r={i===activeFrame?5:3} fill={i===activeFrame?"#d12436":"#999"}/><text x={35+i*370/Math.max(1,frameCount)} y="145" fontSize="10" textAnchor="middle" fill="#888">{i===0?"当前":"T+"+i}</text></g>)}</svg><p className="text-xs muted">当前距离：{fmt(distances[activeFrame])} · 欧氏距离</p></div>
